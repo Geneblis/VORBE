@@ -1,0 +1,782 @@
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    gltf::GltfAssetLabel,
+    prelude::*,
+    world_serialization::WorldAssetRoot,
+};
+
+use crate::camera::{CameraRig, EditorCamera2d, EditorCamera3d};
+
+#[derive(Component)]
+pub struct EditorEntity;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ContentKind {
+    #[default]
+    Empty,
+    Model3d,
+    Image2d,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditorTool {
+    #[default]
+    Select,
+    Move,
+    Rotate,
+    Scale,
+}
+
+impl EditorTool {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select",
+            Self::Move => "Move",
+            Self::Rotate => "Rotate",
+            Self::Scale => "Scale",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AxisLock {
+    X,
+    Y,
+    Z,
+}
+
+impl AxisLock {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+        }
+    }
+
+    pub fn unit_vec(self) -> Vec3 {
+        match self {
+            Self::X => Vec3::X,
+            Self::Y => Vec3::Y,
+            Self::Z => Vec3::Z,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewportDrag {
+    #[default]
+    None,
+    Freelook,
+    Orbit,
+    Pan,
+    Zoom,
+    Gizmo,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BottomTab {
+    #[default]
+    Project,
+    Assets,
+    Console,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightTopTab {
+    #[default]
+    SceneTree,
+    Import,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightBottomTab {
+    #[default]
+    Components,
+    Resources,
+    Systems,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrimitiveKind {
+    Cube,
+    Sphere,
+    Plane,
+    PointLight,
+    Empty,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub kind: ContentKind,
+}
+
+#[derive(Resource)]
+pub struct ViewerState {
+    pub source_path: Option<PathBuf>,
+    pub display_name: String,
+    pub kind: ContentKind,
+    pub root: Option<Entity>,
+    pub selected: Option<Entity>,
+    pub status: String,
+    pub camera: CameraRig,
+    pub tool: EditorTool,
+    pub drag: ViewportDrag,
+    pub playing: bool,
+    pub show_grid: bool,
+    pub show_axes: bool,
+    pub show_gizmos: bool,
+    pub show_help: bool,
+    pub sun_enabled: bool,
+    pub sun_illuminance: f32,
+    pub default_spawn_scale: f32,
+    pub bottom_tab: BottomTab,
+    pub right_top_tab: RightTopTab,
+    pub right_bottom_tab: RightBottomTab,
+    pub scene_filter: String,
+    pub project_dir: PathBuf,
+    pub scanned_assets: Vec<AssetEntry>,
+    pub console_logs: Vec<String>,
+    pub egui_wants_keyboard: bool,
+    pub spawn_counter: u32,
+}
+
+impl Default for ViewerState {
+    fn default() -> Self {
+        let assets_dir = PathBuf::from("assets");
+        let project_dir = if assets_dir.is_dir() {
+            assets_dir
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        };
+        let mut state = Self {
+            source_path: None,
+            display_name: String::new(),
+            kind: ContentKind::Empty,
+            root: None,
+            selected: None,
+            status: "Ready — open an asset or add an entity to begin".into(),
+            camera: CameraRig::default(),
+            tool: EditorTool::Select,
+            drag: ViewportDrag::None,
+            playing: false,
+            show_grid: true,
+            show_axes: true,
+            show_gizmos: true,
+            show_help: false,
+            sun_enabled: true,
+            sun_illuminance: 10_000.0,
+            default_spawn_scale: 1.0,
+            bottom_tab: BottomTab::Project,
+            right_top_tab: RightTopTab::SceneTree,
+            right_bottom_tab: RightBottomTab::Components,
+            scene_filter: String::new(),
+            project_dir,
+            scanned_assets: Vec::new(),
+            console_logs: vec!["[VORBE] Ready — open an asset or add an entity to begin".into()],
+            egui_wants_keyboard: false,
+            spawn_counter: 0,
+        };
+        state.refresh_project_assets();
+        state
+    }
+}
+
+impl ViewerState {
+    pub fn log(&mut self, message: impl Into<String>) {
+        let msg = message.into();
+        self.status = msg.clone();
+        self.console_logs.push(format!("[VORBE] {msg}"));
+        if self.console_logs.len() > 200 {
+            let drain_count = self.console_logs.len() - 200;
+            self.console_logs.drain(0..drain_count);
+        }
+    }
+
+    pub fn refresh_project_assets(&mut self) {
+        self.scanned_assets = scan_directory(&self.project_dir);
+    }
+}
+
+pub fn classify_asset_path(path: &Path) -> Option<ContentKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "gltf" | "glb" => Some(ContentKind::Model3d),
+        "png" | "jpg" | "jpeg" => Some(ContentKind::Image2d),
+        _ => None,
+    }
+}
+
+pub fn scan_directory(dir: &Path) -> Vec<AssetEntry> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(kind) = classify_asset_path(&path) else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Asset")
+            .to_string();
+        items.push(AssetEntry { name, path, kind });
+    }
+    items.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    items
+}
+
+pub fn matches_filter(name: &str, filter: &str) -> bool {
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    name.to_ascii_lowercase().contains(&trimmed.to_ascii_lowercase())
+}
+
+pub fn apply_tool_drag(
+    tool: EditorTool,
+    transform: &mut Transform,
+    drag_delta: Vec2,
+    cam_right: Vec3,
+    cam_up: Vec3,
+    distance: f32,
+    axis_lock: Option<AxisLock>,
+) {
+    match tool {
+        EditorTool::Select => {}
+        EditorTool::Move => {
+            let scale = distance.max(0.5) * 0.002;
+            let free_delta = (cam_right * drag_delta.x - cam_up * drag_delta.y) * scale;
+            let delta = if let Some(axis) = axis_lock {
+                let axis_vec = axis.unit_vec();
+                axis_vec * free_delta.dot(axis_vec)
+            } else {
+                free_delta
+            };
+            transform.translation += delta;
+        }
+        EditorTool::Rotate => {
+            let delta_rot = if let Some(axis) = axis_lock {
+                let angle = (drag_delta.x - drag_delta.y) * 0.01;
+                Quat::from_axis_angle(axis.unit_vec(), angle)
+            } else {
+                Quat::from_axis_angle(Vec3::Y, drag_delta.x * 0.01)
+                    * Quat::from_axis_angle(cam_right, drag_delta.y * 0.01)
+            };
+            transform.rotation = (delta_rot * transform.rotation).normalize();
+        }
+        EditorTool::Scale => {
+            let factor = (1.0 + (drag_delta.x - drag_delta.y) * 0.005).clamp(0.5, 2.0);
+            match axis_lock {
+                Some(AxisLock::X) => transform.scale.x *= factor,
+                Some(AxisLock::Y) => transform.scale.y *= factor,
+                Some(AxisLock::Z) => transform.scale.z *= factor,
+                None => transform.scale *= factor,
+            }
+            transform.scale = transform.scale.clamp(Vec3::splat(0.01), Vec3::splat(1000.0));
+        }
+    }
+}
+
+pub fn pick_asset() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("VORBE supported assets", &["gltf", "glb", "png", "jpg", "jpeg"])
+        .add_filter("3D scenes", &["gltf", "glb"])
+        .add_filter("2D images", &["png", "jpg", "jpeg"])
+        .pick_file()
+}
+
+pub fn pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().pick_folder()
+}
+
+pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
+    let mut despawned = HashSet::new();
+    if let Some(root) = state.root.take() {
+        if despawned.insert(root) {
+            commands.entity(root).despawn();
+        }
+    }
+    for &entity in editor_entities {
+        if despawned.insert(entity) {
+            commands.entity(entity).despawn();
+        }
+    }
+    state.source_path = None;
+    state.display_name.clear();
+    state.kind = ContentKind::Empty;
+    state.selected = None;
+    state.playing = false;
+    state.drag = ViewportDrag::None;
+    state.camera = CameraRig::default();
+    state.log("Scene cleared");
+}
+
+pub fn load_asset(
+    path: PathBuf,
+    state: &mut ViewerState,
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    editor_entities: &[Entity],
+) {
+    clear_scene(state, commands, editor_entities);
+    let Some(kind) = classify_asset_path(&path) else {
+        state.log("Unsupported format. Choose GLTF, GLB, PNG or JPG.");
+        return;
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Untitled asset")
+        .to_string();
+    state.source_path = Some(path.clone());
+    state.display_name = file_name.clone();
+    if let Some(parent) = path.parent() {
+        state.project_dir = parent.to_path_buf();
+        state.refresh_project_assets();
+    }
+    state.camera = CameraRig::default();
+    match kind {
+        ContentKind::Model3d => {
+            let scene_asset = GltfAssetLabel::Scene(0).from_asset(path.clone());
+            let handle = asset_server.load_builder().override_unapproved().load(scene_asset);
+            let root = commands
+                .spawn((
+                    WorldAssetRoot(handle),
+                    Transform::from_scale(Vec3::splat(state.default_spawn_scale)),
+                    Visibility::default(),
+                    Name::new(file_name),
+                    EditorEntity,
+                ))
+                .id();
+            state.kind = ContentKind::Model3d;
+            state.root = Some(root);
+            state.selected = Some(root);
+            state.log(format!("Loaded 3D scene: {}", path.display()));
+        }
+        ContentKind::Image2d => {
+            let handle: Handle<Image> = asset_server.load_builder().override_unapproved().load(path.clone());
+            let root = commands
+                .spawn((
+                    Sprite::from_image(handle),
+                    Transform::default(),
+                    Visibility::default(),
+                    Name::new(file_name),
+                    EditorEntity,
+                ))
+                .id();
+            state.kind = ContentKind::Image2d;
+            state.root = Some(root);
+            state.selected = Some(root);
+            state.log(format!("Loaded 2D image: {}", path.display()));
+        }
+        ContentKind::Empty => {}
+    }
+}
+
+pub fn spawn_primitive(
+    kind: PrimitiveKind,
+    state: &mut ViewerState,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Entity {
+    state.spawn_counter += 1;
+    let idx = state.spawn_counter;
+    if state.kind != ContentKind::Model3d {
+        state.kind = ContentKind::Model3d;
+        if state.display_name.is_empty() {
+            state.display_name = "Untitled scene".into();
+        }
+    }
+    let spawn_pos = state.camera.target;
+    let scale = Vec3::splat(state.default_spawn_scale);
+
+    let entity = match kind {
+        PrimitiveKind::Cube => commands
+            .spawn((
+                Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.45, 0.58, 0.92),
+                    ..default()
+                })),
+                Transform::from_translation(spawn_pos).with_scale(scale),
+                Visibility::default(),
+                Name::new(format!("Cube_{idx}")),
+                EditorEntity,
+            ))
+            .id(),
+        PrimitiveKind::Sphere => commands
+            .spawn((
+                Mesh3d(meshes.add(Sphere::new(0.5))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.64, 0.44, 0.92),
+                    ..default()
+                })),
+                Transform::from_translation(spawn_pos).with_scale(scale),
+                Visibility::default(),
+                Name::new(format!("Sphere_{idx}")),
+                EditorEntity,
+            ))
+            .id(),
+        PrimitiveKind::Plane => commands
+            .spawn((
+                Mesh3d(meshes.add(Plane3d::default().mesh().size(4.0, 4.0))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.24, 0.27, 0.36),
+                    ..default()
+                })),
+                Transform::from_translation(spawn_pos).with_scale(scale),
+                Visibility::default(),
+                Name::new(format!("Plane_{idx}")),
+                EditorEntity,
+            ))
+            .id(),
+        PrimitiveKind::PointLight => commands
+            .spawn((
+                PointLight {
+                    intensity: 120_000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_translation(spawn_pos + Vec3::Y * 1.5),
+                Visibility::default(),
+                Name::new(format!("PointLight_{idx}")),
+                EditorEntity,
+            ))
+            .id(),
+        PrimitiveKind::Empty => commands
+            .spawn((
+                Transform::from_translation(spawn_pos),
+                Visibility::default(),
+                Name::new(format!("Empty_{idx}")),
+                EditorEntity,
+            ))
+            .id(),
+    };
+
+    state.selected = Some(entity);
+    state.log(format!("Spawned {kind:?} (#{idx})"));
+    entity
+}
+
+pub fn delete_selected(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
+    let Some(entity) = state.selected.take() else {
+        state.log("No entity selected to delete");
+        return;
+    };
+    commands.entity(entity).despawn();
+    if state.root == Some(entity) {
+        state.root = None;
+        state.source_path = None;
+        state.display_name.clear();
+    }
+    let has_remaining = editor_entities.iter().any(|&e| e != entity) || state.root.is_some();
+    if !has_remaining && state.kind != ContentKind::Image2d {
+        state.kind = ContentKind::Empty;
+        state.playing = false;
+    }
+    state.log(format!("Deleted entity {}", entity.index()));
+}
+
+pub fn focus_selected(state: &mut ViewerState, global_transforms: &Query<&GlobalTransform>) {
+    if state.kind == ContentKind::Image2d {
+        state.camera.reset_2d();
+        state.log("Reset 2D view");
+        return;
+    }
+    if let Some(entity) = state.selected {
+        if let Ok(gt) = global_transforms.get(entity) {
+            state.camera.focus_on(gt.translation(), 2.0);
+            state.log("Focused camera on selected entity");
+            return;
+        }
+    }
+    state.camera.focus_on(Vec3::ZERO, 3.0);
+    state.log("Focused camera on origin");
+}
+
+pub fn update_editor_cameras(
+    time: Res<Time>,
+    mut state: ResMut<ViewerState>,
+    mut cameras_3d: Query<(&mut Transform, &mut Camera), (With<EditorCamera3d>, Without<EditorCamera2d>)>,
+    mut cameras_2d: Query<(&mut Transform, &mut Camera), (With<EditorCamera2d>, Without<EditorCamera3d>)>,
+) {
+    if state.playing && state.kind == ContentKind::Model3d {
+        state.camera.tick_turntable(time.delta_secs());
+    }
+    let is_2d = state.kind == ContentKind::Image2d;
+    for (mut transform, mut camera) in &mut cameras_3d {
+        camera.is_active = !is_2d;
+        transform.translation = state.camera.eye_position();
+        transform.look_at(state.camera.target, Vec3::Y);
+    }
+    for (mut transform, mut camera) in &mut cameras_2d {
+        camera.is_active = is_2d;
+        transform.translation = Vec3::new(state.camera.pan_2d.x, state.camera.pan_2d.y, 1000.0);
+        transform.scale = Vec3::splat(1.0 / state.camera.zoom_2d.clamp(0.05, 20.0));
+    }
+}
+
+pub fn viewport_keyboard_controls(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<ViewerState>,
+    mut commands: Commands,
+    global_transforms: Query<&GlobalTransform>,
+    editor_entities: Query<Entity, With<EditorEntity>>,
+) {
+    if state.egui_wants_keyboard {
+        return;
+    }
+    let dt = time.delta_secs();
+    if state.kind == ContentKind::Image2d {
+        let mut dir = Vec2::ZERO;
+        if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+            dir.y += 1.0;
+        }
+        if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+            dir.y -= 1.0;
+        }
+        if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+            dir.x += 1.0;
+        }
+        if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+            dir.x -= 1.0;
+        }
+        state.camera.move_2d(dir, dt);
+        if keys.just_pressed(KeyCode::KeyF) {
+            state.camera.reset_2d();
+        }
+        return;
+    }
+
+    if state.drag == ViewportDrag::Freelook {
+        let input = crate::camera::FlyInput {
+            forward: (keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32) as f32,
+            right: (keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32) as f32,
+            up: (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32,
+            fast: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+            slow: keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight),
+        };
+        state.camera.freelook_move(input, dt);
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::KeyQ) {
+        state.tool = EditorTool::Select;
+    } else if keys.just_pressed(KeyCode::KeyW) {
+        state.tool = EditorTool::Move;
+    } else if keys.just_pressed(KeyCode::KeyE) {
+        state.tool = EditorTool::Rotate;
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        state.tool = EditorTool::Scale;
+    } else if keys.just_pressed(KeyCode::KeyF) {
+        focus_selected(&mut state, &global_transforms);
+    } else if keys.just_pressed(KeyCode::KeyG) {
+        state.show_grid = !state.show_grid;
+    } else if keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace) {
+        let ids: Vec<Entity> = editor_entities.iter().collect();
+        delete_selected(&mut state, &mut commands, &ids);
+    } else if keys.just_pressed(KeyCode::Space) && state.kind == ContentKind::Model3d {
+        state.playing = !state.playing;
+    }
+}
+
+pub fn draw_viewport_gizmos(
+    mut gizmos: Gizmos,
+    state: Res<ViewerState>,
+    global_transforms: Query<&GlobalTransform>,
+) {
+    if state.kind == ContentKind::Image2d {
+        return;
+    }
+    if state.show_grid {
+        let extent = 40.0;
+        for index in -40..=40 {
+            let position = index as f32;
+            let color = if index == 0 {
+                Color::srgba(0.23, 0.53, 1.0, 0.9)
+            } else if index % 5 == 0 {
+                Color::srgba(0.45, 0.50, 0.62, 0.30)
+            } else {
+                Color::srgba(0.38, 0.42, 0.52, 0.13)
+            };
+            gizmos.line(Vec3::new(-extent, 0.0, position), Vec3::new(extent, 0.0, position), color);
+            gizmos.line(Vec3::new(position, 0.0, -extent), Vec3::new(position, 0.0, extent), color);
+        }
+    }
+    if state.show_axes {
+        gizmos.line(Vec3::ZERO, Vec3::X * 8.0, Color::srgb(1.0, 0.22, 0.28));
+        gizmos.line(Vec3::ZERO, Vec3::Y * 8.0, Color::srgb(0.28, 0.88, 0.36));
+        gizmos.line(Vec3::ZERO, Vec3::Z * 8.0, Color::srgb(0.22, 0.50, 1.0));
+    }
+    if state.show_gizmos {
+        if let Some(entity) = state.selected {
+            if let Ok(gt) = global_transforms.get(entity) {
+                let origin = gt.translation();
+                let len = (state.camera.distance * 0.14).clamp(0.4, 6.0);
+                draw_tool_gizmo(&mut gizmos, state.tool, origin, len);
+            }
+        }
+    }
+}
+
+fn draw_tool_gizmo(gizmos: &mut Gizmos, tool: EditorTool, origin: Vec3, len: f32) {
+    let red = Color::srgb(1.0, 0.25, 0.30);
+    let green = Color::srgb(0.28, 0.90, 0.38);
+    let blue = Color::srgb(0.28, 0.56, 1.0);
+    let gold = Color::srgb(1.0, 0.82, 0.28);
+
+    match tool {
+        EditorTool::Select => {
+            let h = len * 0.55;
+            let corners = [
+                origin + Vec3::new(-h, -h, -h),
+                origin + Vec3::new(h, -h, -h),
+                origin + Vec3::new(h, h, -h),
+                origin + Vec3::new(-h, h, -h),
+                origin + Vec3::new(-h, -h, h),
+                origin + Vec3::new(h, -h, h),
+                origin + Vec3::new(h, h, h),
+                origin + Vec3::new(-h, h, h),
+            ];
+            for (a, b) in [
+                (0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ] {
+                gizmos.line(corners[a], corners[b], gold);
+            }
+        }
+        EditorTool::Move => {
+            for (dir, perp, color) in [
+                (Vec3::X, Vec3::Y, red),
+                (Vec3::Y, Vec3::X, green),
+                (Vec3::Z, Vec3::Y, blue),
+            ] {
+                let tip = origin + dir * len;
+                gizmos.line(origin, tip, color);
+                gizmos.line(tip, tip - dir * (len * 0.16) + perp * (len * 0.08), color);
+                gizmos.line(tip, tip - dir * (len * 0.16) - perp * (len * 0.08), color);
+            }
+        }
+        EditorTool::Rotate => {
+            let r = len * 0.85;
+            draw_ring(gizmos, origin, Vec3::Y, Vec3::Z, r, red);
+            draw_ring(gizmos, origin, Vec3::X, Vec3::Z, r, green);
+            draw_ring(gizmos, origin, Vec3::X, Vec3::Y, r, blue);
+        }
+        EditorTool::Scale => {
+            let cap = len * 0.08;
+            for (dir, p1, p2, color) in [
+                (Vec3::X, Vec3::Y, Vec3::Z, red),
+                (Vec3::Y, Vec3::X, Vec3::Z, green),
+                (Vec3::Z, Vec3::X, Vec3::Y, blue),
+            ] {
+                let end = origin + dir * len;
+                gizmos.line(origin, end, color);
+                gizmos.line(end - p1 * cap, end + p1 * cap, color);
+                gizmos.line(end - p2 * cap, end + p2 * cap, color);
+            }
+        }
+    }
+}
+
+fn draw_ring(gizmos: &mut Gizmos, center: Vec3, u: Vec3, v: Vec3, radius: f32, color: Color) {
+    let segments = 32;
+    let step = std::f32::consts::TAU / segments as f32;
+    for i in 0..segments {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        let p0 = center + (u * a0.cos() + v * a0.sin()) * radius;
+        let p1 = center + (u * a1.cos() + v * a1.sin()) * radius;
+        gizmos.line(p0, p1, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_asset_path_handles_supported_and_unknown_extensions() {
+        assert_eq!(classify_asset_path(Path::new("model.glb")), Some(ContentKind::Model3d));
+        assert_eq!(classify_asset_path(Path::new("scene.GLTF")), Some(ContentKind::Model3d));
+        assert_eq!(classify_asset_path(Path::new("tex.PNG")), Some(ContentKind::Image2d));
+        assert_eq!(classify_asset_path(Path::new("photo.jpeg")), Some(ContentKind::Image2d));
+        assert_eq!(classify_asset_path(Path::new("notes.txt")), None);
+        assert_eq!(classify_asset_path(Path::new("no_ext")), None);
+    }
+
+    #[test]
+    fn matches_filter_is_case_insensitive_and_handles_empty() {
+        assert!(matches_filter("Cube_1", ""));
+        assert!(matches_filter("Cube_1", "   "));
+        assert!(matches_filter("Cube_1", "cube"));
+        assert!(matches_filter("PointLight_2", "LIGHT"));
+        assert!(!matches_filter("Sphere_1", "cube"));
+    }
+
+    #[test]
+    fn apply_tool_drag_move_axis_lock_restricts_other_axes() {
+        let mut t = Transform::default();
+        apply_tool_drag(
+            EditorTool::Move,
+            &mut t,
+            Vec2::new(50.0, -30.0),
+            Vec3::X,
+            Vec3::Y,
+            10.0,
+            Some(AxisLock::X),
+        );
+        assert!(t.translation.x > 0.0);
+        assert_eq!(t.translation.y, 0.0);
+        assert_eq!(t.translation.z, 0.0);
+    }
+
+    #[test]
+    fn apply_tool_drag_scale_clamps_positive() {
+        let mut t = Transform::from_scale(Vec3::splat(0.02));
+        apply_tool_drag(
+            EditorTool::Scale,
+            &mut t,
+            Vec2::new(-500.0, 500.0),
+            Vec3::X,
+            Vec3::Y,
+            5.0,
+            None,
+        );
+        assert!(t.scale.x >= 0.01);
+        assert!(t.scale.y >= 0.01);
+        assert!(t.scale.z >= 0.01);
+    }
+
+    #[test]
+    fn apply_tool_drag_rotate_changes_orientation() {
+        let mut t = Transform::default();
+        let before = t.rotation;
+        apply_tool_drag(
+            EditorTool::Rotate,
+            &mut t,
+            Vec2::new(40.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+            5.0,
+            Some(AxisLock::Y),
+        );
+        assert!(before.angle_between(t.rotation) > 0.1);
+    }
+}
