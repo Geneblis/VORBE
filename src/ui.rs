@@ -66,7 +66,7 @@ pub fn editor_ui(
         apply_theme(ctx);
         *styled = true;
     }
-    state.egui_wants_keyboard = ctx.wants_keyboard_input();
+    state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
 
     for mut light in &mut queries.dir_lights {
         light.illuminance = if state.sun_enabled {
@@ -969,7 +969,7 @@ fn handle_viewport_pointer(
             i.pointer.middle_down(),
             i.pointer.primary_down(),
             i.pointer.secondary_pressed(),
-            i.pointer.middle_pressed(),
+            i.pointer.button_pressed(egui::PointerButton::Middle),
             i.pointer.primary_pressed(),
             i.modifiers.shift,
             i.modifiers.ctrl,
