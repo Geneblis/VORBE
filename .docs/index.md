@@ -8,7 +8,7 @@ O VORBE combina um viewport interativo em Bevy (3D e 2D) com uma interface de ed
 
 ## Guias e Tópicos
 
-- [Configuração e Build](setup.md): requisitos, comandos de execução e testes, otimização do tamanho da pasta `target/` e geração desta documentação offline.
+- [Configuração e Build](setup.md): requisitos, comandos de execução e testes e otimização do tamanho da pasta `target/`.
 - [Arquitetura](architecture.md): organização em módulos profundos, fronteiras de responsabilidade, fluxo de sistemas no Bevy ECS e diagrama de dependências.
 - [Controles e Navegação](topics/controls.md): navegação estilo Godot em 3D e 2D, seleção por raycast, gizmos com trava de eixo e tabela completa de atalhos.
 - [Interface do Editor](topics/interface.md): descrição de todos os menus, barras, abas do painel direito, navegador inferior, toolbar lateral e janela de ajuda.

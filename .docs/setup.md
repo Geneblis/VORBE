@@ -1,12 +1,11 @@
 # Configuração e Build
 
-Guia de requisitos, execução, testes, redução do tamanho de artefatos de debug e geração da documentação offline do VORBE.
+Guia de requisitos, execução e testes do VORBE, além de dicas para reduzir o tamanho de artefatos de debug.
 
 ## Pré-requisitos
 
 - **Rust Toolchain** (edição 2024) com `cargo` e `rustc`.
 - **Visual Studio Build Tools** (Windows) com componente C++ (`link.exe`) para compilação de scripts e binários nativos.
-- **Python 3.9+** e **Pandoc** (e opcionalmente `mmdc` para diagramas Mermaid) caso deseje reconstruir a documentação offline.
 
 ## Comandos Principais
 
@@ -34,16 +33,6 @@ opt-level = 2
 ```
 
 Também é possível compartilhar um único diretório de build entre projetos via variável `CARGO_TARGET_DIR` ou limpar artefatos antigos com `cargo sweep`.
-
-## Reconstruindo a Documentação Offline
-
-Após editar arquivos Markdown dentro de `.docs/`, gere novamente `.docs/index.html` executando:
-
-```powershell
-python <path-to-offline-docs>/scripts/build.py --docs .docs --title "VORBE Documentation"
-```
-
-O arquivo gerado `.docs/index.html` é autocontido e pode ser aberto diretamente no navegador sem servidor web.
 
 ## Referências
 

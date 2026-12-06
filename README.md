@@ -64,12 +64,6 @@ cargo check --all-targets
 
 > **Dica sobre o tamanho da pasta `target/`**: em modo debug, o Bevy gera arquivos de símbolos (`.pdb`) e cache incremental grandes (~8–10 GB). Para reduzir para ~2 GB, defina `debug = 0` em `[profile.dev.package."*"]` e `incremental = false` em `[profile.dev]` no `Cargo.toml`, ou use `cargo sweep` periodicamente.
 
-## Documentação Offline
+## Documentação
 
-A documentação completa de alto nível fica em `.docs/`. Para abrir no navegador, abra o arquivo `.docs/index.html` diretamente.
-
-Para reconstruir o HTML após editar os arquivos Markdown em `.docs/`:
-
-```powershell
-python <path-to-offline-docs>/scripts/build.py --docs .docs --title "VORBE Documentation"
-```
+A documentação de alto nível em Markdown fica em `.docs/`; comece por [`.docs/index.md`](.docs/index.md).
