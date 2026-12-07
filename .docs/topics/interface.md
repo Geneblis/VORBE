@@ -1,46 +1,31 @@
-# Interface do Editor
+# Interface
 
-Todos os painéis, abas, menus e botões do VORBE são funcionais e conectados diretamente ao estado do editor (`ViewerState`) e aos recursos do Bevy.[^1]
+A barra superior mantém o gradiente azul e roxo do VORBE. A primeira linha reúne os menus. Na segunda, os controles de painéis ficam à esquerda, e a reprodução fica à direita. O grupo de reprodução tem botões separados para iniciar, pausar, parar e reiniciar o clipe. O ícone de filme abre os controles de clipe e o ícone de órbita alterna a rotação automática da câmera.
 
-## Barra Superior e Menus
+A hierarquia à esquerda exibe as raízes e os descendentes da cena. A coluna de olhos permanece alinhada à direita em todos os níveis. O olho aberto indica visibilidade, o olho riscado rosa indica ocultação local e o olho riscado âmbar indica ocultação herdada. O inspector permite escolher entre Inherit, Visible e Hidden.
 
-- **File**: abrir asset 2D/3D (`Open 2D / 3D asset…`), recarregar asset atual (`Reload asset`), fechar cena (`Close scene`) e encerrar o aplicativo (`Quit`).
-- **Edit**: focar câmera na seleção (`Focus selected`), resetar transformação (`Reset transform`) e excluir seleção (`Delete selected`).
-- **View**: alternar `Grid`, `World axes` e `Transform gizmos`; aplicar presets de câmera (`Perspective`, `Top`, `Front`, `Right`) ou resetar câmera.
-- **Debug**: habilitar/desabilitar luz direcional e registrar estatísticas da cena no console (`Log scene stats`).
-- **Project**: escolher pasta de trabalho, atualizar lista de assets e limpar console.
-- **Help**: abrir janela flutuante com resumo de controles e atalhos.
-- **Play (`▶`) / Pause (`Ⅱ`)**: ativam ou pausam a rotação automática (turntable) ao visualizar cenas 3D.[^2]
+O explorador Content tem um painel lateral de pastas e um caminho clicável. Os botões ao lado da busca alternam entre grade com ícones Phosphor coloridos e lista compacta com nome e tipo. A busca filtra o conteúdo da pasta aberta. Arraste a borda superior do painel para ajustar sua altura.
 
-## Toolbar Lateral Esquerda
+Duplo clique abre modelos e imagens suportados no viewport e outros arquivos no editor externo. Configure `VORBE_EDITOR` com o caminho do executável desejado. Sem essa variável, o aplicativo usa a associação de arquivos do sistema.
 
-Oferece troca rápida com destaque visual entre `Select` (`Q`), `Move` (`W`), `Rotate` (`E`), `Scale` (`R`) e ação imediata de `Focus` (`F`).[^3]
+A aba Import reúne navegação, iluminação solar e alcance da câmera. O inspector à direita permite ajustar transformação e parâmetros de StandardMaterial.
 
-## Painel Direito (Árvore e Inspetor)
+## Painéis redimensionáveis
 
-### Parte Superior
+Arraste a borda interna da hierarquia ou do inspector para alterar a largura. Arraste a borda superior do explorador para alterar a altura. A câmera e a seleção acompanham a área central. Os botões na segunda linha da barra ou o menu Window permitem recolher e reabrir os três painéis sem perder a largura ou altura escolhida durante a sessão.
 
-- **Scene Tree**: campo de busca em tempo real, menu `＋ Add Entity` (`Cube`, `Sphere`, `Plane`, `Point Light`, `Empty`) e lista hierárquica filtrada. Clique simples seleciona; clique duplo foca a câmera.
-- **Import**: sliders para `Fly speed`, `Sensitivity`, `Spawn scale`, `Sun lux` e caixas de seleção de exibição do viewport.[^4]
+O inspector usa três ícones Phosphor do conjunto usado pelo Renzora. Components está em azul, Resources em verde e Systems em roxo. A aba ativa tem fundo e linha inferior na cor da categoria.
 
-### Parte Inferior
+## Pastas e cores
 
-- **Components**: edição de `Translation`, `Rotation` em graus e `Scale`, botão `Reset Transform`, alternância de `Visibility` e ações rápidas (`Focus`, `Delete`).
-- **Resources**: edição em tempo real de `ClearColor`, `GlobalAmbientLight` (cor e brilho) e parâmetros de `CameraRig`.
-- **Systems**: telemetria ao vivo com FPS, tempo de frame em ms, modo ativo, ferramenta e contagem de entidades.[^5]
+O ícone de pasta com sinal de adição abre a criação de pasta no diretório atual. Digite um nome e confirme com Enter ou Create folder. Escape ou Cancel fecha o formulário.
 
-## Painel Inferior e Barra de Status
+Em qualquer visualização, clique com o botão direito na pasta para abrir, copiar o caminho ou escolher a cor em Folder color. Automatic usa uma cor pelo nome da pasta, ignorando diferenças de maiúsculas em nomes como Assets, Scenes, Scripts, Materials, Textures e Shaders. Pastas comuns usam cinza.
 
-- **Project**: exibe os arquivos suportados encontrados na pasta selecionada; clicar em um item carrega o asset imediatamente. Inclui botões `Folder…`, `Refresh` e `Open asset…`.
-- **Assets**: lista a raiz da cena e entidades criadas no editor para seleção rápida.
-- **Console**: histórico de logs com rolagem automática e botão `Clear`.
-- **Barra de Status**: exibe a última mensagem de status, ferramenta ativa, FPS e resumo dos controles Godot.[^6]
+As escolhas manuais são guardadas por caminho em `vorbe/folder-colors.json` no diretório de configuração do usuário. No Linux é `$XDG_CONFIG_HOME` ou `~/.config`. No Windows é `%LOCALAPPDATA%`, com `%APPDATA%` como alternativa. No macOS é `~/Library/Application Support`. Renomear ou mover uma pasta muda o caminho associado à cor.
 
-## Referências
+## Conexão do agente
 
-[^1]: Sistema principal `editor_ui` e aplicação de tema em `src/ui.rs` (linhas 54–113).
-[^2]: Menus superiores e controles `Play`/`Pause` em `src/ui.rs` (linhas 119–256).
-[^3]: Toolbar lateral esquerda em `src/ui.rs` (linhas 452–481).
-[^4]: Painel direito superior (`Scene Tree` e `Import`) em `src/ui.rs` (linhas 331–446).
-[^5]: Abas `Components`, `Resources` e `Systems` em `src/ui.rs` (linhas 448–544).
-[^6]: Painel inferior e barra de status em `src/ui.rs` (linhas 258–329).
+A aba Agents fica ao lado de Console e mostra o cliente MCP ou o estado da conexão no próprio rótulo. Abra a aba para consultar a versão, a última chamada concluída e seu resultado. Configurações copiadas recebem confirmação no painel. [Conexão MCP](../mcp.md)
+
+O estado da conexão combina texto e ícone. As cores de pasta acompanham nomes, tipos e opções textuais. A busca oferece um botão para limpar, a seleção por teclado tem um contorno distinto e a criação de pasta mostra êxito ou erro junto ao formulário. [Heurísticas de usabilidade](https://www.nngroup.com/articles/ten-usability-heuristics/) · [WCAG 2.2: Uso da cor](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)

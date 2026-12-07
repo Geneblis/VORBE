@@ -1,26 +1,29 @@
 use bevy::{
-    camera::primitives::Aabb,
+    camera::{Viewport, primitives::Aabb},
     ecs::system::SystemParam,
     prelude::*,
+    window::PrimaryWindow,
 };
-use bevy_egui::{egui, EguiContexts};
+use bevy_egui::{EguiContexts, egui};
 use egui::{Color32, Frame, Id, LayerId, Rect, Sense, Stroke, Vec2};
 
 use crate::{
-    camera::{ray_aabb_hit, CameraPreset, EditorCamera2d, EditorCamera3d},
+    bridge::{AgentSession, Connection},
+    camera::{CameraPreset, EditorCamera2d, EditorCamera3d, ray_aabb_hit},
+    content_browser::ContentBrowser,
     scene::{
-        apply_tool_drag, clear_scene, delete_selected, focus_selected, load_asset, matches_filter,
-        pick_asset, pick_folder, spawn_primitive, AxisLock, BottomTab, ContentKind, EditorEntity,
-        EditorTool, PrimitiveKind, RightBottomTab, RightTopTab, ViewerState, ViewportDrag,
+        AxisLock, BottomTab, ContentKind, EditorEntity, EditorTool, PrimitiveKind, RightBottomTab,
+        RightTopTab, ViewerState, ViewportDrag, apply_tool_drag, clear_scene, delete_selected,
+        focus_selected, load_asset, matches_filter, pick_asset, pick_folder, spawn_primitive,
     },
 };
 
-const BG: Color32 = Color32::from_rgb(19, 21, 30);
+pub(crate) const BG: Color32 = Color32::from_rgb(19, 21, 30);
 const PANEL: Color32 = Color32::from_rgb(27, 30, 42);
-const PANEL_ALT: Color32 = Color32::from_rgb(34, 37, 52);
-const LINE: Color32 = Color32::from_rgb(52, 57, 76);
-const TEXT: Color32 = Color32::from_rgb(226, 230, 244);
-const MUTED: Color32 = Color32::from_rgb(142, 150, 174);
+pub(crate) const PANEL_ALT: Color32 = Color32::from_rgb(34, 37, 52);
+pub(crate) const LINE: Color32 = Color32::from_rgb(52, 57, 76);
+pub(crate) const TEXT: Color32 = Color32::from_rgb(226, 230, 244);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(142, 150, 174);
 const BLUE: Color32 = Color32::from_rgb(79, 132, 255);
 const PURPLE: Color32 = Color32::from_rgb(157, 91, 255);
 
@@ -34,15 +37,33 @@ pub struct EditorWorld<'w, 's> {
     clear_color: ResMut<'w, ClearColor>,
     ambient: ResMut<'w, GlobalAmbientLight>,
     keys: Res<'w, ButtonInput<KeyCode>>,
+    agent: Res<'w, AgentSession>,
+    documents: ResMut<'w, crate::documents::Documents>,
+    preview: ResMut<'w, crate::preview::AnimationPreview>,
+    view_settings: ResMut<'w, crate::preview::ViewSettings>,
     app_exit: MessageWriter<'w, AppExit>,
 }
 
 #[derive(SystemParam)]
 pub struct EditorQueries<'w, 's> {
-    transforms: Query<'w, 's, &'static mut Transform, (Without<EditorCamera3d>, Without<EditorCamera2d>)>,
+    transforms:
+        Query<'w, 's, &'static mut Transform, (Without<EditorCamera3d>, Without<EditorCamera2d>)>,
     global_transforms: Query<'w, 's, &'static GlobalTransform>,
+    inherited_visibility: Query<'w, 's, &'static InheritedVisibility>,
     visibilities: Query<'w, 's, &'static mut Visibility>,
-    model_parts: Query<'w, 's, (Entity, Option<&'static Name>), (With<Mesh3d>, Without<EditorEntity>)>,
+    material_handles: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
+    model_parts:
+        Query<'w, 's, (Entity, Option<&'static Name>), (With<Mesh3d>, Without<EditorEntity>)>,
+    hierarchy: Query<
+        'w,
+        's,
+        (
+            Entity,
+            Option<&'static Name>,
+            Option<&'static ChildOf>,
+            Option<&'static Children>,
+        ),
+    >,
     editor_entities: Query<'w, 's, (Entity, Option<&'static Name>), With<EditorEntity>>,
     pickables: Query<
         'w,
@@ -50,8 +71,14 @@ pub struct EditorQueries<'w, 's> {
         (Entity, &'static GlobalTransform, Option<&'static Aabb>),
         Or<(With<Mesh3d>, With<EditorEntity>)>,
     >,
-    camera_3d: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<EditorCamera3d>>,
-    dir_lights: Query<'w, 's, &'static mut DirectionalLight>,
+    camera_3d: Query<
+        'w,
+        's,
+        (&'static mut Camera, &'static GlobalTransform),
+        (With<EditorCamera3d>, Without<EditorCamera2d>),
+    >,
+    camera_2d: Query<'w, 's, &'static mut Camera, (With<EditorCamera2d>, Without<EditorCamera3d>)>,
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
 
 pub fn editor_ui(
@@ -60,6 +87,7 @@ pub fn editor_ui(
     mut world: EditorWorld,
     mut queries: EditorQueries,
     mut styled: Local<bool>,
+    mut browser: Local<ContentBrowser>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     if !*styled {
@@ -67,14 +95,6 @@ pub fn editor_ui(
         *styled = true;
     }
     state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
-
-    for mut light in &mut queries.dir_lights {
-        light.illuminance = if state.sun_enabled {
-            state.sun_illuminance
-        } else {
-            0.0
-        };
-    }
 
     let mut viewport_ui = egui::Ui::new(
         ctx.clone(),
@@ -86,16 +106,168 @@ pub fn editor_ui(
 
     draw_top_bar(&mut viewport_ui, &mut state, &mut world, &mut queries);
     draw_status_bar(&mut viewport_ui, &state, &world);
-    draw_bottom_panel(&mut viewport_ui, &mut state, &mut world, &queries);
-    draw_right_panel(&mut viewport_ui, &mut state, &mut world, &mut queries);
+    let content_bottom = viewport_ui.available_rect_before_wrap().bottom();
+    let max_content_height = (ctx.viewport_rect().height() * 0.53).clamp(184.0, 440.0);
+    let content_divider = state.show_content.then(|| {
+        let height = state.content_height.clamp(184.0, max_content_height);
+        draw_bottom_panel(
+            &mut viewport_ui,
+            &mut state,
+            &mut world,
+            &queries,
+            &mut browser,
+            height,
+        );
+        reserve_divider(&mut viewport_ui, egui::Panel::bottom("content_divider"))
+    });
+    let max_inspector_width = (viewport_ui.available_width() * 0.4).clamp(215.0, 425.0);
+    let inspector_divider = state.show_inspector.then(|| {
+        let width = state.inspector_width.clamp(215.0, max_inspector_width);
+        draw_right_panel(
+            &mut viewport_ui,
+            &mut state,
+            &mut world,
+            &mut queries,
+            width,
+        );
+        reserve_divider(&mut viewport_ui, egui::Panel::right("inspector_divider"))
+    });
+    let max_hierarchy_width = (viewport_ui.available_width() * 0.41).clamp(190.0, 390.0);
+    let hierarchy_divider = state.show_hierarchy.then(|| {
+        let width = state.hierarchy_width.clamp(190.0, max_hierarchy_width);
+        draw_scene_panel(
+            &mut viewport_ui,
+            &mut state,
+            &mut world,
+            &mut queries,
+            width,
+        );
+        reserve_divider(&mut viewport_ui, egui::Panel::left("hierarchy_divider"))
+    });
     draw_left_toolbar(&mut viewport_ui, &mut state, &queries.global_transforms);
     draw_central_viewport(&mut viewport_ui, &mut state, &mut world, &mut queries);
+    let screen = ctx.viewport_rect();
+    if let Some(pointer) = divider_pointer(&viewport_ui, content_divider, "content_resize", false) {
+        state.content_height =
+            (content_bottom - DIVIDER_SIZE / 2.0 - pointer.y).clamp(184.0, max_content_height);
+    }
+    if let Some(pointer) =
+        divider_pointer(&viewport_ui, inspector_divider, "inspector_resize", true)
+    {
+        state.inspector_width =
+            (screen.right() - DIVIDER_SIZE / 2.0 - pointer.x).clamp(215.0, max_inspector_width);
+    }
+    if let Some(pointer) =
+        divider_pointer(&viewport_ui, hierarchy_divider, "hierarchy_resize", true)
+    {
+        state.hierarchy_width =
+            (pointer.x - screen.left() - DIVIDER_SIZE / 2.0).clamp(190.0, max_hierarchy_width);
+    }
+    for error in world.documents.poll() {
+        state.log(error);
+    }
+    if state.show_animation {
+        draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
+    }
     draw_help_window(ctx, &mut state);
 
     Ok(())
 }
 
+const DIVIDER_SIZE: f32 = 8.0;
+
+fn reserve_divider(ui: &mut egui::Ui, panel: egui::Panel) -> Rect {
+    panel
+        .exact_size(DIVIDER_SIZE)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(BG))
+        .show(ui, |ui| ui.max_rect())
+        .inner
+}
+
+fn divider_pointer(
+    ui: &egui::Ui,
+    rect: Option<Rect>,
+    id: &str,
+    horizontal_resize: bool,
+) -> Option<egui::Pos2> {
+    let rect = rect?;
+    let cursor = if horizontal_resize {
+        egui::CursorIcon::ResizeHorizontal
+    } else {
+        egui::CursorIcon::ResizeVertical
+    };
+    let id = Id::new(id);
+    let mut dragging = ui.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    let (events, cursor_position) =
+        ui.input(|input| (input.events.clone(), input.pointer.hover_pos()));
+    let mut position = None;
+    for event in events {
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } if rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id()) => {
+                dragging = true;
+            }
+            egui::Event::PointerMoved(pos) if dragging => {
+                position = Some(pos);
+            }
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } if dragging => {
+                dragging = false;
+                position = Some(pos);
+            }
+            egui::Event::PointerGone => {
+                dragging = false;
+            }
+            _ => {}
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(id, dragging));
+    let hovered = cursor_position
+        .is_some_and(|pos| rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id()));
+    let color = if dragging || hovered {
+        ui.ctx().set_cursor_icon(cursor);
+        BLUE
+    } else {
+        LINE
+    };
+    if horizontal_resize {
+        ui.painter().vline(
+            rect.center().x,
+            rect.center().y - 16.0..=rect.center().y + 16.0,
+            Stroke::new(2.0, color),
+        );
+    } else {
+        ui.painter().hline(
+            rect.center().x - 23.0..=rect.center().x + 23.0,
+            rect.center().y,
+            Stroke::new(2.0, color),
+        );
+    }
+    position
+}
+
 fn apply_theme(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "phosphor".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/phosphor.ttf")).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("phosphor".into());
+    ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = PANEL;
     visuals.window_fill = PANEL;
@@ -116,6 +288,47 @@ fn apply_theme(ctx: &egui::Context) {
         style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
         style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(5);
     });
+}
+
+pub(crate) fn icon_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(glyph).size(17.0))
+        .min_size(Vec2::new(28.0, 26.0))
+        .frame(selected)
+        .selected(selected)
+        .corner_radius(5.0);
+    let response = ui.add_enabled(enabled, button);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label)
+    });
+    response.on_hover_text(label).on_disabled_hover_text(label)
+}
+
+pub(crate) fn paint_text(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    align: egui::Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+    );
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(anchor, galley.size());
+    painter.galley(rect.min, galley, color);
 }
 
 fn collect_editor_ids(queries: &EditorQueries) -> Vec<Entity> {
@@ -140,9 +353,10 @@ fn draw_top_bar(
                 Color32::from_rgb(103, 49, 170),
             );
             ui.vertical(|ui| {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("◈ VORBE").size(19.0).strong().color(Color32::WHITE));
+                    ui.label(egui::RichText::new("\u{e1da} VORBE").size(19.0).strong().color(Color32::WHITE));
                     ui.add_space(18.0);
 
                     ui.menu_button("File", |ui| {
@@ -239,7 +453,7 @@ fn draw_top_bar(
                         }
                     });
 
-                    ui.menu_button("Project", |ui| {
+                    ui.menu_button("\u{e24a} Content", |ui| {
                         if ui.button("Open assets folder…").clicked() {
                             if let Some(folder) = pick_folder() {
                                 state.project_dir = folder.clone();
@@ -266,49 +480,182 @@ fn draw_top_bar(
                         }
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(14.0);
-                        let can_play = state.kind == ContentKind::Model3d;
-                        let play_btn = egui::Button::new("▶")
-                            .fill(if state.playing { BLUE } else { PANEL_ALT });
-                        if ui.add_enabled(can_play && !state.playing, play_btn).clicked() {
-                            state.playing = true;
-                            state.log("Turntable preview started");
+                    ui.menu_button("Window", |ui| {
+                        ui.checkbox(&mut state.show_hierarchy, "Hierarchy");
+                        ui.checkbox(&mut state.show_inspector, "Inspector");
+                        ui.checkbox(&mut state.show_content, "Content browser");
+                        if ui.button("Agent connection").clicked() {
+                            state.show_content = true;
+                            state.bottom_tab = BottomTab::Agents;
+                            ui.close();
                         }
-                        let pause_btn = egui::Button::new("Ⅱ")
-                            .fill(if !state.playing && can_play { Color32::from_rgb(56, 62, 86) } else { PANEL_ALT });
-                        if ui.add_enabled(can_play && state.playing, pause_btn).clicked() {
-                            state.playing = false;
-                            state.log("Turntable preview paused");
-                        }
-                        ui.label(egui::RichText::new("Scene View").color(Color32::WHITE).strong());
                     });
                 });
 
-                ui.add_space(7.0);
+                ui.painter().hline(bar.x_range(), ui.cursor().min.y, Stroke::new(1.0, Color32::from_white_alpha(29)));
                 ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new("◆").color(Color32::from_rgb(210, 200, 255)));
-                    let tab_name = if state.display_name.is_empty() {
-                        "Main scene"
-                    } else {
-                        &state.display_name
-                    };
-                    ui.label(egui::RichText::new(tab_name).color(Color32::WHITE));
-                    if !state.display_name.is_empty() {
-                        ui.label(egui::RichText::new("●").color(Color32::from_rgb(176, 206, 255)));
+                    ui.add_space(10.0);
+                    let controls = [
+                        ("\u{e67c}", "Toggle hierarchy", &mut state.show_hierarchy),
+                        ("\u{e228}", "Toggle inspector", &mut state.show_inspector),
+                        ("\u{e24a}", "Toggle content browser", &mut state.show_content),
+                    ];
+                    for (glyph, label, open) in controls {
+                        if icon_button(ui, glyph, label, true, *open).clicked() {
+                            *open = !*open;
+                        }
                     }
+                    ui.separator();
+                    let scene = if state.display_name.is_empty() { "Main scene" } else { &state.display_name };
+                    let (_, title) = ui.allocate_space(Vec2::new(160.0, 26.0));
+                    paint_text(ui.painter(), title.left_center(), egui::Align2::LEFT_CENTER, scene, 12.0, TEXT, title.width());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new("Rust · Bevy 0.20")
-                                .color(Color32::from_rgb(226, 221, 255))
-                                .small(),
-                        );
-                        ui.add_space(12.0);
+                        ui.add_space(10.0);
+                        draw_transport(ui, state, &mut world.preview);
                     });
                 });
             });
         });
+}
+
+fn draw_transport(
+    ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    preview: &mut crate::preview::AnimationPreview,
+) {
+    egui::Frame::new()
+        .fill(Color32::from_black_alpha(106))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(4, 1))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(188.0, 26.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let can_play = !preview.clips.is_empty() && preview.targets > 0;
+                    if icon_button(ui, "\u{e3d0}", "Play animation", can_play, preview.playing)
+                        .clicked()
+                    {
+                        preview.playing = true;
+                    }
+                    if icon_button(ui, "\u{e39e}", "Pause animation", can_play, false).clicked() {
+                        preview.playing = false;
+                    }
+                    if icon_button(ui, "\u{e46c}", "Stop and return to start", can_play, false)
+                        .clicked()
+                    {
+                        preview.playing = false;
+                        preview.restart = true;
+                        preview.seek = Some(0.0);
+                    }
+                    if icon_button(ui, "\u{e038}", "Restart animation", can_play, false).clicked() {
+                        preview.playing = true;
+                        preview.restart = true;
+                        preview.seek = Some(0.0);
+                    }
+                    ui.separator();
+                    if icon_button(
+                        ui,
+                        "\u{e792}",
+                        "Animation controls",
+                        true,
+                        state.show_animation,
+                    )
+                    .clicked()
+                    {
+                        state.show_animation = !state.show_animation;
+                    }
+                    if icon_button(
+                        ui,
+                        "\u{e036}",
+                        "Orbit camera automatically (Space)",
+                        state.kind == ContentKind::Model3d,
+                        state.playing,
+                    )
+                    .clicked()
+                    {
+                        state.playing = !state.playing;
+                    }
+                },
+            );
+        });
+}
+
+fn agent_appearance(connection: Connection) -> (&'static str, Color32) {
+    match connection {
+        Connection::Connected => ("\u{eb5a}", Color32::from_rgb(143, 239, 188)),
+        Connection::Waiting | Connection::Initializing => {
+            ("\u{eb56}", Color32::from_rgb(248, 217, 144))
+        }
+        _ => ("\u{eb56}", Color32::from_rgb(206, 212, 239)),
+    }
+}
+
+fn draw_agent_panel(
+    ui: &mut egui::Ui,
+    session: &AgentSession,
+    source_path: Option<&std::path::Path>,
+) {
+    egui::ScrollArea::vertical().id_salt("agent_connection").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading("Agent connection");
+            let now = ui.input(|input| input.time);
+            let copied_id = egui::Id::new("agent_config_copied_at");
+            let copied = ui.data(|data| data.get_temp::<f64>(copied_id))
+                .is_some_and(|at| now - at < 2.0);
+            if let Ok(executable) = std::env::current_exe()
+                && ui.button(if copied { "Configuration copied" } else { "Copy MCP configuration" }).clicked()
+            {
+                let mut args = vec!["--mcp".to_owned()];
+                if let Some(path) = source_path.and_then(|path| path.canonicalize().ok()) {
+                    args.push("--open".to_owned());
+                    args.push(path.to_string_lossy().into_owned());
+                }
+                let config = serde_json::json!({
+                    "mcpServers": {
+                        "vorbe": {"command": executable.to_string_lossy(), "args": args}
+                    }
+                });
+                ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+                ui.data_mut(|data| data.insert_temp(copied_id, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            }
+        });
+        ui.separator();
+
+        let (glyph, color) = agent_appearance(session.connection);
+        ui.label(egui::RichText::new(format!("{glyph}  {}", session.label())).strong().color(color));
+        match session.connection {
+            Connection::Connected => {
+                let version = if session.client_version.is_empty() { "Unspecified" } else { &session.client_version };
+                egui::Grid::new("agent_details").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                    ui.label("Status");
+                    ui.label("Connected");
+                    ui.end_row();
+                    ui.label("Client version");
+                    ui.label(version);
+                    ui.end_row();
+                    ui.label("Transport");
+                    ui.label("MCP via standard input/output");
+                    ui.end_row();
+                    ui.label("Last tool");
+                    if let Some((tool, success)) = &session.last_tool {
+                        ui.label(format!("{tool} · {}", if *success { "Succeeded" } else { "Returned an error" }));
+                    } else {
+                        ui.label("No tool calls yet");
+                    }
+                    ui.end_row();
+                });
+            }
+            Connection::Initializing | Connection::Waiting => {
+                ui.label("Waiting for the MCP handshake on standard input/output.");
+            }
+            Connection::Disabled | Connection::Disconnected => {
+                ui.label("Launch VORBE from an MCP client with --mcp to connect. The client keeps the conversation.");
+            }
+        }
+    });
 }
 
 fn draw_status_bar(viewport_ui: &mut egui::Ui, state: &ViewerState, world: &EditorWorld) {
@@ -323,7 +670,7 @@ fn draw_status_bar(viewport_ui: &mut egui::Ui, state: &ViewerState, world: &Edit
             let dt = world.time.delta_secs();
             let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("◆").color(BLUE));
+                ui.label(egui::RichText::new("\u{e1da}").color(BLUE));
                 ui.label(egui::RichText::new(&state.status).color(MUTED).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -345,9 +692,11 @@ fn draw_bottom_panel(
     state: &mut ViewerState,
     world: &mut EditorWorld,
     queries: &EditorQueries,
+    browser: &mut ContentBrowser,
+    height: f32,
 ) {
-    egui::Panel::bottom("vorbe_assets")
-        .exact_size(190.0)
+    egui::Panel::bottom("content_browser")
+        .exact_size(height)
         .frame(
             Frame::new()
                 .fill(PANEL)
@@ -355,15 +704,59 @@ fn draw_bottom_panel(
                 .inner_margin(8.0),
         )
         .show(viewport_ui, |ui| {
+            ui.set_min_height(ui.available_height());
             ui.horizontal(|ui| {
-                if ui.selectable_label(state.bottom_tab == BottomTab::Project, "Project").clicked() {
+                if ui
+                    .selectable_label(state.bottom_tab == BottomTab::Project, "\u{e24a} Content")
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Project;
                 }
-                if ui.selectable_label(state.bottom_tab == BottomTab::Assets, "Assets").clicked() {
+                if ui
+                    .selectable_label(
+                        state.bottom_tab == BottomTab::Assets,
+                        "\u{e466} Scene assets",
+                    )
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Assets;
                 }
-                if ui.selectable_label(state.bottom_tab == BottomTab::Console, "Console").clicked() {
+                if ui
+                    .selectable_label(state.bottom_tab == BottomTab::Console, "\u{eae8} Console")
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Console;
+                }
+                let (glyph, color) = agent_appearance(world.agent.connection);
+                let agent_label = world.agent.label();
+                let label = match world.agent.connection {
+                    Connection::Disabled => "Agents · Offline".to_owned(),
+                    Connection::Waiting => "Agents · Waiting".to_owned(),
+                    Connection::Initializing => "Agents · Connecting".to_owned(),
+                    Connection::Disconnected => "Agents · Disconnected".to_owned(),
+                    Connection::Connected => {
+                        let mut short: String = agent_label.chars().take(20).collect();
+                        if short.len() < agent_label.len() {
+                            short.push('…');
+                        }
+                        format!("Agents · {short}")
+                    }
+                };
+                if ui
+                    .add(
+                        egui::Button::selectable(
+                            state.bottom_tab == BottomTab::Agents,
+                            egui::RichText::new(format!("{glyph}  {label}")).color(color),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(format!("Agent connection · {agent_label}"))
+                    .clicked()
+                {
+                    state.bottom_tab = BottomTab::Agents;
+                }
+                if state.bottom_tab != BottomTab::Project {
+                    return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Open asset…").clicked() {
@@ -383,66 +776,65 @@ fn draw_bottom_panel(
                             state.log(format!("Folder: {}", folder.display()));
                         }
                     }
-                    ui.label(
-                        egui::RichText::new(state.project_dir.display().to_string())
-                            .color(MUTED)
-                            .small(),
-                    );
                 });
             });
             ui.separator();
 
             match state.bottom_tab {
                 BottomTab::Project => {
-                    let entries = state.scanned_assets.clone();
-                    let mut load_target = None;
-                    egui::ScrollArea::horizontal().id_salt("asset_browser_scroll").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if entries.is_empty() {
-                                asset_tile(ui, "scenes", "⌂", false);
-                                asset_tile(ui, "models", "⬡", false);
-                                asset_tile(ui, "textures", "▧", false);
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new("No .gltf/.glb/.png/.jpg files in selected folder")
-                                        .color(MUTED),
-                                );
-                            } else {
-                                for entry in &entries {
-                                    let icon = if entry.kind == ContentKind::Image2d { "▧" } else { "⬡" };
-                                    let selected = state.source_path.as_ref() == Some(&entry.path);
-                                    if asset_tile(ui, &entry.name, icon, selected).clicked() {
-                                        load_target = Some(entry.path.clone());
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    if let Some(path) = load_target {
-                        let ids = collect_editor_ids(queries);
-                        load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+                    if let Some(path) = browser.show(ui, state) {
+                        if path.is_dir() {
+                            state.project_dir = path;
+                            state.refresh_project_assets();
+                        } else if matches!(
+                            crate::scene::classify_asset_path(&path),
+                            Some(ContentKind::Model3d | ContentKind::Image2d)
+                        ) {
+                            let ids = collect_editor_ids(queries);
+                            load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+                        } else if let Err(error) = world.documents.open(path) {
+                            state.log(format!("Cannot open external editor: {error}"));
+                        }
                     }
                 }
+
                 BottomTab::Assets => {
-                    egui::ScrollArea::horizontal().id_salt("active_assets_scroll").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if queries.editor_entities.is_empty() {
-                                ui.label(egui::RichText::new("No active scene entities").color(MUTED));
-                            } else {
-                                for (entity, name) in &queries.editor_entities {
-                                    let label = name.map(|n| n.as_str()).unwrap_or("Entity");
-                                    let icon = if state.root == Some(entity) && state.kind == ContentKind::Image2d {
-                                        "▧"
-                                    } else {
-                                        "◈"
-                                    };
-                                    if asset_tile(ui, label, icon, state.selected == Some(entity)).clicked() {
-                                        state.selected = Some(entity);
+                    egui::ScrollArea::horizontal()
+                        .id_salt("active_assets_scroll")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if queries.editor_entities.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No active scene entities")
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for (entity, name) in &queries.editor_entities {
+                                        let label = name.map(|n| n.as_str()).unwrap_or("Entity");
+                                        let icon = if state.root == Some(entity)
+                                            && state.kind == ContentKind::Image2d
+                                        {
+                                            "\u{e2ca}"
+                                        } else {
+                                            "\u{e1da}"
+                                        };
+                                        if asset_tile(
+                                            ui,
+                                            label,
+                                            icon,
+                                            state.selected == Some(entity),
+                                        )
+                                        .clicked()
+                                        {
+                                            state.selected = Some(entity);
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                    });
+                }
+                BottomTab::Agents => {
+                    draw_agent_panel(ui, &world.agent, state.source_path.as_deref())
                 }
                 BottomTab::Console => {
                     ui.horizontal(|ui| {
@@ -468,33 +860,33 @@ fn draw_bottom_panel(
         });
 }
 
-fn draw_right_panel(
+fn draw_scene_panel(
     viewport_ui: &mut egui::Ui,
     state: &mut ViewerState,
     world: &mut EditorWorld,
     queries: &mut EditorQueries,
+    width: f32,
 ) {
-    egui::Panel::right("vorbe_inspector")
-        .default_size(312.0)
-        .min_size(270.0)
-        .frame(
-            Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0, LINE))
-                .inner_margin(0.0),
-        )
+    egui::Panel::left("scene_hierarchy")
+        .exact_size(width)
+        .resizable(false)
+        .frame(Frame::new().fill(PANEL).inner_margin(8.0))
         .show(viewport_ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                if ui.selectable_label(state.right_top_tab == RightTopTab::SceneTree, "Scene Tree").clicked() {
+                if ui
+                    .selectable_label(state.right_top_tab == RightTopTab::SceneTree, "Scene Tree")
+                    .clicked()
+                {
                     state.right_top_tab = RightTopTab::SceneTree;
                 }
-                if ui.selectable_label(state.right_top_tab == RightTopTab::Import, "Import").clicked() {
+                if ui
+                    .selectable_label(state.right_top_tab == RightTopTab::Import, "Import")
+                    .clicked()
+                {
                     state.right_top_tab = RightTopTab::Import;
                 }
-                ui.menu_button("＋", |ui| {
-                    draw_spawn_menu(ui, state, world);
-                });
             });
             ui.separator();
 
@@ -506,7 +898,7 @@ fn draw_right_panel(
                         ui.add(
                             egui::TextEdit::singleline(&mut state.scene_filter)
                                 .hint_text("Filter scene…")
-                                .desired_width(210.0),
+                                .desired_width((ui.available_width() - 29.0).max(80.0)),
                         );
                         if !state.scene_filter.is_empty() && ui.small_button("×").clicked() {
                             state.scene_filter.clear();
@@ -515,79 +907,40 @@ fn draw_right_panel(
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
-                        ui.menu_button("＋  Add Entity", |ui| {
+                        ui.menu_button("\u{e3d4}  Add Entity", |ui| {
                             draw_spawn_menu(ui, state, world);
                         });
                     });
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .id_salt("scene_tree_scroll")
-                        .max_height(230.0)
+                        .max_height(ui.available_height() - 10.0)
                         .show(ui, |ui| {
-                            let filter = state.scene_filter.clone();
-                            let mut any_shown = false;
-                            if let Some(root) = state.root {
-                                let label = if state.display_name.is_empty() {
-                                    "Scene"
-                                } else {
-                                    state.display_name.as_str()
-                                };
-                                if matches_filter(label, &filter) {
-                                    any_shown = true;
-                                    let resp = ui.selectable_label(
-                                        state.selected == Some(root),
-                                        format!("▾  ◈  {label}"),
-                                    );
-                                    if resp.clicked() {
-                                        state.selected = Some(root);
-                                    }
-                                    if resp.double_clicked() {
-                                        state.selected = Some(root);
-                                        focus_selected(state, &queries.global_transforms);
-                                    }
-                                }
-                            }
-                            for (entity, name) in &queries.editor_entities {
-                                if state.root == Some(entity) {
-                                    continue;
-                                }
-                                let label = name.map(|n| n.as_str()).unwrap_or("Entity");
-                                if !matches_filter(label, &filter) {
-                                    continue;
-                                }
-                                any_shown = true;
-                                let resp = ui.selectable_label(
-                                    state.selected == Some(entity),
-                                    format!("  ◈  {label}"),
+                            let roots: Vec<Entity> = queries
+                                .editor_entities
+                                .iter()
+                                .map(|(entity, _)| entity)
+                                .filter(|entity| {
+                                    queries
+                                        .hierarchy
+                                        .get(*entity)
+                                        .is_ok_and(|(_, _, parent, _)| parent.is_none())
+                                })
+                                .collect();
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Entity").small().color(MUTED));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new("\u{e220}").size(14.0).color(MUTED),
+                                        );
+                                    },
                                 );
-                                if resp.clicked() {
-                                    state.selected = Some(entity);
-                                }
-                                if resp.double_clicked() {
-                                    state.selected = Some(entity);
-                                    focus_selected(state, &queries.global_transforms);
-                                }
-                            }
-                            for (entity, name) in &queries.model_parts {
-                                let display = name.map(|n| n.as_str()).unwrap_or("Mesh");
-                                if !matches_filter(display, &filter) {
-                                    continue;
-                                }
-                                any_shown = true;
-                                let resp = ui.selectable_label(
-                                    state.selected == Some(entity),
-                                    format!("    ◇  {display}"),
-                                );
-                                if resp.clicked() {
-                                    state.selected = Some(entity);
-                                }
-                                if resp.double_clicked() {
-                                    state.selected = Some(entity);
-                                    focus_selected(state, &queries.global_transforms);
-                                }
-                            }
-                            if !any_shown {
-                                ui.label(egui::RichText::new("No matching entities").color(MUTED).italics());
+                            });
+                            for root in roots {
+                                draw_hierarchy_node(ui, root, 0, state, queries);
                             }
                         });
                 }
@@ -596,7 +949,10 @@ fn draw_right_panel(
                     egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
                         ui.label(egui::RichText::new("Viewport & Import Settings").strong());
                         ui.add_space(4.0);
-                        ui.add(egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0).text("Fly speed"));
+                        ui.add(
+                            egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0)
+                                .text("Fly speed"),
+                        );
                         ui.add(
                             egui::Slider::new(&mut state.camera.sensitivity, 0.001..=0.02)
                                 .text("Sensitivity"),
@@ -605,40 +961,145 @@ fn draw_right_panel(
                             egui::Slider::new(&mut state.default_spawn_scale, 0.05..=10.0)
                                 .text("Spawn scale"),
                         );
+                        ui.separator();
+                        ui.label("\u{e472} Global Sun · viewport override");
+                        ui.checkbox(&mut state.sun_enabled, "Enabled");
                         ui.add(
-                            egui::Slider::new(&mut state.sun_illuminance, 0.0..=50_000.0)
-                                .text("Sun lux"),
+                            egui::Slider::new(&mut state.sun_illuminance, 0.0..=100_000.0)
+                                .text("Lux"),
                         );
+                        ui.add(
+                            egui::Slider::new(&mut world.view_settings.azimuth, -180.0..=180.0)
+                                .text("Azimuth"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut world.view_settings.elevation, -90.0..=90.0)
+                                .text("Elevation"),
+                        );
+                        ui.color_edit_button_rgb(&mut world.view_settings.sun_color);
+                        ui.checkbox(&mut world.view_settings.shadows, "Sun shadows");
+                        ui.add(
+                            egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0)
+                                .text("Draw distance"),
+                        );
+                        if ui.button("Reset preview lighting").clicked() {
+                            *world.view_settings = Default::default();
+                            state.sun_enabled = true;
+                            state.sun_illuminance = 10_000.0;
+                        }
                         ui.checkbox(&mut state.show_grid, "Show grid");
                         ui.checkbox(&mut state.show_axes, "Show world axes");
                         ui.checkbox(&mut state.show_gizmos, "Show transform gizmos");
                     });
                 }
             }
+        });
+}
 
-            ui.add_space(7.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                if ui.selectable_label(state.right_bottom_tab == RightBottomTab::Components, "Components").clicked() {
-                    state.right_bottom_tab = RightBottomTab::Components;
-                }
-                if ui.selectable_label(state.right_bottom_tab == RightBottomTab::Resources, "Resources").clicked() {
-                    state.right_bottom_tab = RightBottomTab::Resources;
-                }
-                if ui.selectable_label(state.right_bottom_tab == RightBottomTab::Systems, "Systems").clicked() {
-                    state.right_bottom_tab = RightBottomTab::Systems;
-                }
-            });
+fn draw_right_panel(
+    viewport_ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &mut EditorQueries,
+    width: f32,
+) {
+    egui::Panel::right("vorbe_inspector")
+        .exact_size(width)
+        .resizable(false)
+        .frame(
+            Frame::new()
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0, LINE))
+                .inner_margin(0.0),
+        )
+        .show(viewport_ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::Frame::new()
+                .fill(BG)
+                .inner_margin(egui::Margin::symmetric(7, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
+                        for (tab, icon, name, color) in [
+                            (
+                                RightBottomTab::Components,
+                                "\u{e466}",
+                                "Components",
+                                Color32::from_rgb(138, 176, 255),
+                            ),
+                            (
+                                RightBottomTab::Resources,
+                                "\u{e1de}",
+                                "Resources",
+                                Color32::from_rgb(107, 219, 183),
+                            ),
+                            (
+                                RightBottomTab::Systems,
+                                "\u{e610}",
+                                "Systems",
+                                Color32::from_rgb(213, 166, 255),
+                            ),
+                        ] {
+                            let active = state.right_bottom_tab == tab;
+                            let (_, rect) = ui.allocate_space(Vec2::new(width, 47.0));
+                            let response =
+                                ui.interact(rect, ui.make_persistent_id(name), Sense::click());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    active,
+                                    name,
+                                )
+                            });
+                            if response.clicked() {
+                                state.right_bottom_tab = tab;
+                            }
+                            let painter = ui.painter_at(rect);
+                            let fill = if active {
+                                color.gamma_multiply(0.18)
+                            } else if response.hovered() {
+                                PANEL_ALT
+                            } else {
+                                BG
+                            };
+                            painter.rect_filled(rect, 5.0, fill);
+                            if active {
+                                painter.hline(
+                                    rect.left() + 7.0..=rect.right() - 7.0,
+                                    rect.bottom() - 2.0,
+                                    Stroke::new(2.0, color),
+                                );
+                            }
+                            painter.text(
+                                rect.center_top() + Vec2::new(0.0, 4.0),
+                                egui::Align2::CENTER_TOP,
+                                icon,
+                                egui::FontId::proportional(17.0),
+                                color,
+                            );
+                            paint_text(
+                                &painter,
+                                rect.center_top() + Vec2::new(0.0, 25.0),
+                                egui::Align2::CENTER_TOP,
+                                name,
+                                11.0,
+                                color,
+                                width - 4.0,
+                            );
+                        }
+                    });
+                });
             ui.separator();
 
-            egui::ScrollArea::vertical().id_salt("inspector_scroll").show(ui, |ui| {
-                match state.right_bottom_tab {
+            egui::ScrollArea::vertical()
+                .id_salt("inspector_scroll")
+                .show(ui, |ui| match state.right_bottom_tab {
                     RightBottomTab::Components => draw_components_tab(ui, state, world, queries),
                     RightBottomTab::Resources => draw_resources_tab(ui, state, world),
                     RightBottomTab::Systems => draw_systems_tab(ui, state, world, queries),
-                }
-            });
+                });
         });
 }
 
@@ -651,7 +1112,13 @@ fn draw_spawn_menu(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut Edito
         ("Empty", PrimitiveKind::Empty),
     ] {
         if ui.button(label).clicked() {
-            spawn_primitive(kind, state, &mut world.commands, &mut world.meshes, &mut world.materials);
+            spawn_primitive(
+                kind,
+                state,
+                &mut world.commands,
+                &mut world.meshes,
+                &mut world.materials,
+            );
             ui.close();
         }
     }
@@ -668,8 +1135,27 @@ fn draw_components_tab(
         return;
     };
 
+    if let Ok(material_handle) = queries.material_handles.get(entity) {
+        if let Some(mut material) = world.materials.get_mut(&material_handle.0) {
+            egui::CollapsingHeader::new("Material")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let color = material.base_color.to_srgba();
+                    let mut rgba = [color.red, color.green, color.blue, color.alpha];
+                    if ui.color_edit_button_rgba_unmultiplied(&mut rgba).changed() {
+                        material.base_color = Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+                    }
+                    ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0).text("Metallic"));
+                    ui.add(
+                        egui::Slider::new(&mut material.perceptual_roughness, 0.0..=1.0)
+                            .text("Roughness"),
+                    );
+                    ui.label("Session override · shared material");
+                });
+        }
+    }
     if let Ok(mut transform) = queries.transforms.get_mut(entity) {
-        egui::CollapsingHeader::new("↗  Transform")
+        egui::CollapsingHeader::new("\u{e0a4}  Transform")
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(egui::RichText::new("Translation").color(MUTED).small());
@@ -680,9 +1166,15 @@ fn draw_components_tab(
                 let (mut dx, mut dy, mut dz) = (rx.to_degrees(), ry.to_degrees(), rz.to_degrees());
                 let mut rot_changed = false;
                 ui.horizontal(|ui| {
-                    rot_changed |= ui.add(egui::DragValue::new(&mut dx).speed(0.5).prefix("X ")).changed();
-                    rot_changed |= ui.add(egui::DragValue::new(&mut dy).speed(0.5).prefix("Y ")).changed();
-                    rot_changed |= ui.add(egui::DragValue::new(&mut dz).speed(0.5).prefix("Z ")).changed();
+                    rot_changed |= ui
+                        .add(egui::DragValue::new(&mut dx).speed(0.5).prefix("X "))
+                        .changed();
+                    rot_changed |= ui
+                        .add(egui::DragValue::new(&mut dy).speed(0.5).prefix("Y "))
+                        .changed();
+                    rot_changed |= ui
+                        .add(egui::DragValue::new(&mut dz).speed(0.5).prefix("Z "))
+                        .changed();
                 });
                 if rot_changed {
                     transform.rotation = Quat::from_euler(
@@ -704,22 +1196,28 @@ fn draw_components_tab(
         ui.label(egui::RichText::new("This item has no editable Transform.").color(MUTED));
     }
 
-    if let Ok(mut vis) = queries.visibilities.get_mut(entity) {
-        egui::CollapsingHeader::new("◉  Visibility")
+    if let Ok(mut visibility) = queries.visibilities.get_mut(entity) {
+        egui::CollapsingHeader::new("\u{e220}  Visibility")
             .default_open(true)
             .show(ui, |ui| {
-                let mut visible = *vis != Visibility::Hidden;
-                if ui.checkbox(&mut visible, "Visible").changed() {
-                    *vis = if visible {
-                        Visibility::Inherited
-                    } else {
-                        Visibility::Hidden
-                    };
-                }
+                let (glyph, label, color) = visibility_appearance(
+                    *visibility,
+                    queries.inherited_visibility.get(entity).ok(),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{glyph}  {label}"))
+                        .color(color)
+                        .strong(),
+                );
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut *visibility, Visibility::Inherited, "Inherit");
+                    ui.selectable_value(&mut *visibility, Visibility::Visible, "Visible");
+                    ui.selectable_value(&mut *visibility, Visibility::Hidden, "Hidden");
+                });
             });
     }
 
-    egui::CollapsingHeader::new("◈  Entity")
+    egui::CollapsingHeader::new("\u{e1da}  Entity")
         .default_open(true)
         .show(ui, |ui| {
             let source_label = if state.root == Some(entity) {
@@ -732,7 +1230,11 @@ fn draw_components_tab(
                 "Scene / Editor entity".into()
             };
             ui.label(source_label);
-            ui.label(egui::RichText::new(format!("Entity {}", entity.index())).color(MUTED).small());
+            ui.label(
+                egui::RichText::new(format!("Entity {}", entity.index()))
+                    .color(MUTED)
+                    .small(),
+            );
             ui.horizontal(|ui| {
                 if ui.small_button("Focus (F)").clicked() {
                     focus_selected(state, &queries.global_transforms);
@@ -759,7 +1261,9 @@ fn draw_resources_tab(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut Ed
     egui::CollapsingHeader::new("GlobalAmbientLight")
         .default_open(true)
         .show(ui, |ui| {
-            ui.add(egui::Slider::new(&mut world.ambient.brightness, 0.0..=2000.0).text("Brightness"));
+            ui.add(
+                egui::Slider::new(&mut world.ambient.brightness, 0.0..=2000.0).text("Brightness"),
+            );
             let srgba = world.ambient.color.to_srgba();
             let mut rgb = [srgba.red, srgba.green, srgba.blue];
             if ui.color_edit_button_rgb(&mut rgb).changed() {
@@ -790,9 +1294,18 @@ fn draw_systems_tab(
     ui.label(format!("FPS: {:.1} ({:.2} ms)", fps, dt * 1000.0));
     ui.label(format!("Viewport mode: {:?}", state.kind));
     ui.label(format!("Active tool: {}", state.tool.label()));
-    ui.label(format!("Turntable play: {}", if state.playing { "Playing" } else { "Paused" }));
-    ui.label(format!("Editor entities: {}", queries.editor_entities.iter().count()));
-    ui.label(format!("Mesh3d parts: {}", queries.model_parts.iter().count()));
+    ui.label(format!(
+        "Turntable play: {}",
+        if state.playing { "Playing" } else { "Paused" }
+    ));
+    ui.label(format!(
+        "Editor entities: {}",
+        queries.editor_entities.iter().count()
+    ));
+    ui.label(format!(
+        "Mesh3d parts: {}",
+        queries.model_parts.iter().count()
+    ));
 }
 
 fn draw_left_toolbar(
@@ -802,6 +1315,7 @@ fn draw_left_toolbar(
 ) {
     egui::Panel::left("vorbe_tools")
         .exact_size(46.0)
+        .resizable(false)
         .frame(
             Frame::new()
                 .fill(Color32::from_rgb(24, 27, 39))
@@ -811,10 +1325,10 @@ fn draw_left_toolbar(
         .show(viewport_ui, |ui| {
             ui.vertical_centered(|ui| {
                 for (symbol, tip, tool) in [
-                    ("↖", "Select (Q)", EditorTool::Select),
-                    ("✥", "Move (W)", EditorTool::Move),
-                    ("⟳", "Rotate (E)", EditorTool::Rotate),
-                    ("▣", "Scale (R)", EditorTool::Scale),
+                    ("\u{e1dc}", "Select (Q)", EditorTool::Select),
+                    ("\u{e0a4}", "Move (W)", EditorTool::Move),
+                    ("\u{e036}", "Rotate (E)", EditorTool::Rotate),
+                    ("\u{e1d0}", "Scale (R)", EditorTool::Scale),
                 ] {
                     ui.add_space(4.0);
                     let active = state.tool == tool;
@@ -825,7 +1339,8 @@ fn draw_left_toolbar(
                     }
                 }
                 ui.add_space(4.0);
-                let focus_btn = egui::Button::new(egui::RichText::new("⌖").size(18.0)).fill(PANEL_ALT);
+                let focus_btn =
+                    egui::Button::new(egui::RichText::new("\u{e1d6}").size(18.0)).fill(PANEL_ALT);
                 if ui
                     .add_sized([34.0, 34.0], focus_btn)
                     .on_hover_text("Focus Selected (F)")
@@ -848,6 +1363,7 @@ fn draw_central_viewport(
         .show(viewport_ui, |ui| {
             let rect = ui.max_rect();
             let response = ui.allocate_rect(rect, Sense::click_and_drag());
+            size_scene_cameras(rect, ui.ctx().pixels_per_point(), queries);
 
             if state.kind == ContentKind::Empty {
                 let painter = ui.painter_at(rect);
@@ -870,7 +1386,10 @@ fn draw_central_viewport(
                 );
                 if ui
                     .put(
-                        Rect::from_center_size(center + Vec2::new(-96.0, 46.0), Vec2::new(172.0, 34.0)),
+                        Rect::from_center_size(
+                            center + Vec2::new(-96.0, 46.0),
+                            Vec2::new(172.0, 34.0),
+                        ),
                         egui::Button::new("Open asset…"),
                     )
                     .clicked()
@@ -882,8 +1401,11 @@ fn draw_central_viewport(
                 }
                 if ui
                     .put(
-                        Rect::from_center_size(center + Vec2::new(96.0, 46.0), Vec2::new(172.0, 34.0)),
-                        egui::Button::new("＋  Spawn Cube"),
+                        Rect::from_center_size(
+                            center + Vec2::new(96.0, 46.0),
+                            Vec2::new(172.0, 34.0),
+                        ),
+                        egui::Button::new("\u{e3d4}  Spawn Cube"),
                     )
                     .clicked()
                 {
@@ -904,7 +1426,11 @@ fn draw_central_viewport(
             let mode_label = if state.kind == ContentKind::Image2d {
                 "2D · IMAGE VIEW".to_string()
             } else if let Some(axis) = axis_lock {
-                format!("3D · {} [{}]", state.tool.label().to_uppercase(), axis.label())
+                format!(
+                    "3D · {} [{}]",
+                    state.tool.label().to_uppercase(),
+                    axis.label()
+                )
             } else {
                 format!("3D · {}", state.tool.label().to_uppercase())
             };
@@ -927,6 +1453,50 @@ fn draw_central_viewport(
 
             handle_viewport_pointer(ui, &response, state, world, queries, axis_lock);
         });
+}
+
+fn size_scene_cameras(rect: Rect, pixels_per_point: f32, queries: &mut EditorQueries) {
+    let Ok(window) = queries.window.single() else {
+        return;
+    };
+    let screen = window.resolution.physical_size();
+    let min = UVec2::new(
+        (rect.left() * pixels_per_point).round() as u32,
+        (rect.top() * pixels_per_point).round() as u32,
+    )
+    .min(screen);
+    let max = UVec2::new(
+        (rect.right() * pixels_per_point).round() as u32,
+        (rect.bottom() * pixels_per_point).round() as u32,
+    )
+    .min(screen);
+    let size = max.saturating_sub(min);
+    if size.x == 0 || size.y == 0 {
+        return;
+    }
+    let viewport = Viewport {
+        physical_position: min,
+        physical_size: size,
+        ..default()
+    };
+    if let Ok((mut camera, _)) = queries.camera_3d.single_mut() {
+        if camera
+            .viewport
+            .as_ref()
+            .is_none_or(|current| current.physical_position != min || current.physical_size != size)
+        {
+            camera.viewport = Some(viewport.clone());
+        }
+    }
+    if let Ok(mut camera) = queries.camera_2d.single_mut() {
+        if camera
+            .viewport
+            .as_ref()
+            .is_none_or(|current| current.physical_position != min || current.physical_size != size)
+        {
+            camera.viewport = Some(viewport);
+        }
+    }
 }
 
 fn active_axis_lock(keys: &ButtonInput<KeyCode>) -> Option<AxisLock> {
@@ -1061,7 +1631,14 @@ fn handle_viewport_pointer(
 
     if response.clicked_by(egui::PointerButton::Primary) && state.kind != ContentKind::Image2d {
         if let Some(pos) = response.interact_pointer_pos() {
-            pick_entity_at_cursor(pos, state, queries);
+            if let Ok(window) = queries.window.single() {
+                let scale = ui.ctx().pixels_per_point() / window.resolution.scale_factor();
+                pick_entity_at_cursor(
+                    bevy::prelude::Vec2::new(pos.x, pos.y) * scale,
+                    state,
+                    queries,
+                );
+            }
         }
     }
 
@@ -1069,19 +1646,26 @@ fn handle_viewport_pointer(
 }
 
 fn pick_entity_at_cursor(
-    cursor: egui::Pos2,
+    cursor: bevy::prelude::Vec2,
     state: &mut ViewerState,
     queries: &EditorQueries,
 ) {
     let Ok((camera, cam_gt)) = queries.camera_3d.single() else {
         return;
     };
-    let Ok(ray) = camera.viewport_to_world(cam_gt, bevy::prelude::Vec2::new(cursor.x, cursor.y)) else {
+    let Ok(ray) = camera.viewport_to_world(cam_gt, cursor) else {
         return;
     };
 
     let mut best_hit: Option<(Entity, f32)> = None;
     for (entity, gt, maybe_aabb) in &queries.pickables {
+        if queries
+            .inherited_visibility
+            .get(entity)
+            .is_ok_and(|visibility| !visibility.get())
+        {
+            continue;
+        }
         let (min, max) = world_aabb(gt, maybe_aabb);
         if let Some(t) = ray_aabb_hit(ray.origin, *ray.direction, min, max) {
             if best_hit.is_none_or(|(_, best_t)| t < best_t) {
@@ -1099,7 +1683,9 @@ fn pick_entity_at_cursor(
 }
 
 fn world_aabb(gt: &GlobalTransform, maybe_aabb: Option<&Aabb>) -> (Vec3, Vec3) {
-    let center = maybe_aabb.map(|a| Vec3::from(a.center)).unwrap_or(Vec3::ZERO);
+    let center = maybe_aabb
+        .map(|a| Vec3::from(a.center))
+        .unwrap_or(Vec3::ZERO);
     let half = maybe_aabb
         .map(|a| Vec3::from(a.half_extents).max(Vec3::splat(0.1)))
         .unwrap_or(Vec3::splat(0.5));
@@ -1170,19 +1756,24 @@ fn asset_tile(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool) -> egu
     };
     let frame = Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, if selected { PURPLE } else { Color32::TRANSPARENT }))
+        .stroke(Stroke::new(
+            1.0,
+            if selected {
+                PURPLE
+            } else {
+                Color32::TRANSPARENT
+            },
+        ))
         .corner_radius(6.0)
         .inner_margin(egui::Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_min_width(74.0);
             ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(icon).size(25.0).color(if selected {
-                        Color32::from_rgb(190, 170, 255)
-                    } else {
-                        Color32::from_rgb(136, 150, 197)
-                    }),
-                );
+                ui.label(egui::RichText::new(icon).size(25.0).color(if selected {
+                    Color32::from_rgb(190, 170, 255)
+                } else {
+                    Color32::from_rgb(136, 150, 197)
+                }));
                 ui.label(egui::RichText::new(label).color(TEXT).small());
             });
         });
@@ -1227,5 +1818,246 @@ fn paint_2d_grid(painter: &egui::Painter, rect: Rect) {
             Stroke::new(1.0, color),
         );
         y += spacing;
+    }
+}
+
+fn draw_animation_window(
+    ctx: &egui::Context,
+    preview: &mut crate::preview::AnimationPreview,
+    open: &mut bool,
+) {
+    egui::Window::new("\u{e792} Animation preview")
+        .open(open)
+        .default_pos([340.0, 115.0])
+        .default_width(300.0)
+        .show(ctx, |ui| {
+            if preview.clips.is_empty() {
+                ui.label("Open a GLTF/GLB containing animation clips.");
+                return;
+            }
+            let previous = preview.selected;
+            egui::ComboBox::from_id_salt("animation_clip")
+                .selected_text(&preview.clips[preview.selected].0)
+                .show_ui(ui, |ui| {
+                    for (index, (name, _)) in preview.clips.iter().enumerate() {
+                        ui.selectable_value(&mut preview.selected, index, name);
+                    }
+                });
+            if previous != preview.selected {
+                preview.restart = true;
+                preview.seek = Some(0.0);
+            }
+            ui.label(format!(
+                "{} animation players in loaded scene",
+                preview.targets
+            ));
+            let duration = preview.clips[preview.selected].1;
+            let mut position = preview.position;
+            if ui
+                .add(egui::Slider::new(&mut position, 0.0..=duration).text("Seconds"))
+                .changed()
+            {
+                preview.seek = Some(position);
+            }
+            ui.add(egui::Slider::new(&mut preview.speed, 0.05..=3.0).text("Speed"));
+            ui.checkbox(&mut preview.looping, "Loop");
+        });
+}
+
+fn hierarchy_matches(entity: Entity, filter: &str, queries: &EditorQueries) -> bool {
+    let Ok((_, name, _, children)) = queries.hierarchy.get(entity) else {
+        return false;
+    };
+    matches_filter(name.map_or("Entity", Name::as_str), filter)
+        || children.is_some_and(|children| {
+            children
+                .iter()
+                .any(|child| hierarchy_matches(child, filter, queries))
+        })
+}
+
+fn visibility_appearance(
+    visibility: Visibility,
+    inherited: Option<&InheritedVisibility>,
+) -> (&'static str, &'static str, Color32) {
+    match visibility {
+        Visibility::Hidden => ("\u{e224}", "Hidden", Color32::from_rgb(245, 153, 166)),
+        Visibility::Inherited if inherited.is_some_and(|value| !value.get()) => (
+            "\u{e224}",
+            "Hidden by parent",
+            Color32::from_rgb(225, 184, 123),
+        ),
+        _ => ("\u{e220}", "Visible", Color32::from_rgb(169, 196, 235)),
+    }
+}
+
+fn draw_hierarchy_node(
+    ui: &mut egui::Ui,
+    entity: Entity,
+    depth: usize,
+    state: &mut ViewerState,
+    queries: &mut EditorQueries,
+) {
+    if !hierarchy_matches(entity, &state.scene_filter, queries) {
+        return;
+    }
+    let Ok((_, name, _, children)) = queries.hierarchy.get(entity) else {
+        return;
+    };
+
+    let label = name.map_or_else(|| format!("Entity {}", entity.index()), ToString::to_string);
+    let context = ui.ctx().clone();
+    let id = ui.make_persistent_id(entity);
+    let has_children = children.is_some_and(|children| !children.is_empty());
+    let filtering = !state.scene_filter.trim().is_empty();
+    let mut expanded = filtering || context.data(|data| data.get_temp(id).unwrap_or(true));
+    let selected = state.selected == Some(entity);
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width().max(1.0), 27.0));
+    let eye_strip = Rect::from_min_max(row.right_top() - Vec2::new(31.0, 0.0), row.max);
+    let row_body = Rect::from_min_max(row.min, egui::pos2(eye_strip.left(), row.bottom()));
+    let indent = ((depth as f32) * 14.0 + 4.0).min((row.width() - 90.0).max(4.0));
+    let arrow = Rect::from_min_size(
+        row.min + Vec2::new(indent, 0.0),
+        Vec2::new(18.0, row.height()),
+    );
+    let label_rect = Rect::from_min_max(row.min + Vec2::new(indent + 18.0, 0.0), row_body.max);
+    let response = ui.interact(label_rect, id.with("select"), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label)
+    });
+    let response = response.on_hover_text(&label);
+    if response.clicked() || response.double_clicked() {
+        state.selected = Some(entity);
+    }
+    if response.double_clicked() {
+        focus_selected(state, &queries.global_transforms);
+    }
+
+    let painter = ui.painter_at(row);
+    if selected || response.hovered() {
+        let background = if selected {
+            Color32::from_rgb(43, 52, 88)
+        } else {
+            PANEL_ALT
+        };
+        painter.rect_filled(row, 4.0, background);
+    }
+    if selected {
+        painter.rect_filled(
+            Rect::from_min_size(row.min, Vec2::new(2.0, row.height())),
+            0.0,
+            BLUE,
+        );
+    }
+    if depth > 0 {
+        let x = arrow.left() - 5.0;
+        painter.vline(x, row.y_range(), Stroke::new(1.0, LINE));
+        painter.hline(x..=arrow.left(), row.center().y, Stroke::new(1.0, LINE));
+    }
+
+    if has_children {
+        let control = ui.interact(arrow, id.with("expand"), Sense::click());
+        if control
+            .on_hover_text(if expanded {
+                "Collapse children"
+            } else {
+                "Expand children"
+            })
+            .clicked()
+            && !filtering
+        {
+            expanded = !expanded;
+            context.data_mut(|data| data.insert_temp(id, expanded));
+        }
+        painter.text(
+            arrow.center(),
+            egui::Align2::CENTER_CENTER,
+            if expanded { "\u{e136}" } else { "\u{e13a}" },
+            egui::FontId::proportional(11.0),
+            MUTED,
+        );
+    }
+
+    let mut name_color = TEXT;
+    if let Ok(mut visibility) = queries.visibilities.get_mut(entity) {
+        let (glyph, status, color) =
+            visibility_appearance(*visibility, queries.inherited_visibility.get(entity).ok());
+        let hidden = glyph == "\u{e224}";
+        let background = if hidden {
+            color.gamma_multiply(0.16)
+        } else {
+            BG
+        };
+        painter.rect_filled(eye_strip.shrink(2.0), 4.0, background);
+        if hidden {
+            name_color = MUTED;
+        }
+        let action = if *visibility == Visibility::Hidden {
+            "Restore inherited visibility"
+        } else {
+            "Hide entity"
+        };
+        let tooltip = format!("{status} · {action}");
+        let control = ui.interact(eye_strip, id.with("visibility"), Sense::click());
+        control.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tooltip));
+        let control = control.on_hover_text(tooltip);
+        if control.hovered() {
+            painter.rect_stroke(
+                eye_strip.shrink(2.0),
+                4.0,
+                Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.text(
+            eye_strip.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(16.0),
+            color,
+        );
+        if control.clicked() {
+            *visibility = if *visibility == Visibility::Hidden {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+        }
+    }
+    let (glyph, color) = if state.root == Some(entity) {
+        ("\u{e8c2}", PURPLE)
+    } else if queries.material_handles.contains(entity) {
+        ("\u{e1da}", Color32::from_rgb(255, 174, 113))
+    } else if has_children {
+        ("\u{e67c}", Color32::from_rgb(136, 171, 245))
+    } else {
+        ("\u{e1da}", MUTED)
+    };
+    let left = label_rect.left_center();
+    painter.text(
+        left + Vec2::new(3.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        glyph,
+        egui::FontId::proportional(14.0),
+        color,
+    );
+    paint_text(
+        &painter,
+        left + Vec2::new(23.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        &label,
+        12.0,
+        name_color,
+        label_rect.width() - 27.0,
+    );
+
+    if expanded {
+        let child_ids: Vec<_> = children
+            .into_iter()
+            .flat_map(|children| children.iter())
+            .collect();
+        for child in child_ids {
+            draw_hierarchy_node(ui, child, depth + 1, state, queries);
+        }
     }
 }

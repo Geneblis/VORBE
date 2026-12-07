@@ -1,38 +1,44 @@
 # Arquitetura
 
-O VORBE é estruturado em módulos profundos com fronteiras claras: cada módulo concentra um domínio completo atrás de uma interface enxuta, evitando acoplamento direto entre matemática de câmera, estado da cena e widgets de interface.
+O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. A câmera renderiza dentro do painel central. O retângulo acompanha o redimensionamento dos painéis, e a seleção converte as coordenadas do ponteiro para o espaço da câmera. A interface controla os componentes da mesma World.
 
-## Visão Geral dos Módulos
+| Arquivo | Responsabilidade |
+| --- | --- |
+| `src/main.rs` | Recursos, plugins, câmeras, sol e argumentos de inicialização |
+| `src/camera.rs` | CameraRig, navegação, presets e interseções |
+| `src/scene.rs` | Estado do editor, assets, seleção, entidades, transformações e gizmos |
+| `src/ui.rs` | Painéis, hierarquia recursiva, inspector, materiais, controles de animação e tema |
+| `src/preview.rs` | Sol da prévia, alcance da câmera e reprodução de animações GLTF |
+| `src/content_browser.rs` | Pasta atual, busca e visualizações virtualizadas em grade e lista |
+| `src/documents.rs` | Abertura de arquivos no editor externo e acompanhamento dos processos |
+| `src/bridge.rs` | Servidor MCP stdio, inspeção e operações sobre entidades da cena |
 
-```mermaid
-flowchart TD
-    main["main.rs (Bootstrap & ECS Schedule)"] --> camera["camera.rs (CameraRig & Ray-AABB)"]
-    main --> scene["scene.rs (ViewerState, Entidades & Gizmos)"]
-    main --> ui["ui.rs (Shell bevy_egui & Pointer State)"]
-    ui --> camera
-    ui --> scene
-    scene --> camera
-```
+## Hierarquia
 
-### `main` — Inicialização e Agendamento
+A árvore parte de entidades marcadas com EditorEntity e percorre Children. ChildOf identifica os pais. O filtro mantém ancestrais de nós correspondentes. A visibilidade exibida é local. Um nó com Visibility herdada ainda pode ficar oculto quando um ancestral está oculto.
 
-Responsável apenas por configurar o `App` do Bevy, definir recursos iniciais (`ClearColor`, `GlobalAmbientLight`, `EguiGlobalSettings`, `ViewerState`), criar as câmeras `EditorCamera3d`, `EditorCamera2d` e o contexto primário do `egui`, além de registrar os sistemas de `Update` e `EguiPrimaryContextPass`.[^1]
+## Iluminação
 
-### `camera` — Rig de Câmera e Picking Geométrico
+PreviewSun identifica exclusivamente o sol criado pelo editor. Os controles alteram essa entidade e preservam luzes direcionais importadas do GLTF. A iluminação ambiente continua independente. Outras luzes da cena podem contribuir simultaneamente.
 
-Encapsula toda a matemática espacial 3D e 2D em `CameraRig`, incluindo rotação `freelook_rotate` (que preserva a posição do olho da câmera durante o voo), movimento no referencial da câmera (`freelook_move`), órbita, pan, zoom, presets (`Perspective`, `Top`, `Front`, `Right`), rotação automática turntable e interseção raio-AABB (`ray_aabb_hit`) pelo método dos slabs.[^2]
+## Animação
 
-### `scene` — Estado Global, Entidades e Sistemas de Cena
+Ao carregar um GLTF, o editor obtém os clipes, nomes e durações e monta um AnimationGraph. AnimationPlayers dentro da raiz carregada recebem o grafo. Trocar um clipe interrompe os anteriores e busca o instante zero. Pause conserva o tempo. Stop pausa e busca zero. A seleção da árvore continua independente dos alvos animados.
 
-Centraliza `ViewerState`, enumerações de ferramentas e abas, descoberta de assets em disco (`scan_directory`), manipulação de transformações (`apply_tool_drag`), criação/exclusão de primitivas (`spawn_primitive`, `delete_selected`), controle de teclado (`viewport_keyboard_controls`) e renderização dos gizmos (`draw_viewport_gizmos`).[^3]
+## Assets e documentos
 
-### `ui` — Shell do Editor e Entrada de Ponteiro
+Modelos GLTF/GLB e imagens PNG/JPG/JPEG usam AssetServer. Arquivos de texto e outros formatos são encaminhados ao editor externo. VORBE_EDITOR escolhe o executável. Os caminhos são passados como argumentos diretos, sem interpolação em shell. O explorador navega por pastas e virtualiza as linhas visíveis. As cores manuais usam um JSON no diretório de configuração do usuário. A atualização lê as escolhas mais recentes sob um bloqueio e grava um arquivo temporário antes da substituição. A prévia de shaders e partículas ainda requer integração específica.
 
-Agrupa os recursos e queries do Bevy via `SystemParam` (`EditorWorld` e `EditorQueries`), evitando conflitos de empréstimo mutável em tempo de execução, e divide a interface em painéis dedicados: barra superior, barra de status, painel inferior, painel direito, toolbar lateral, viewport central e modal de ajuda.[^4]
+## Recursos
 
-## Referências
+O manifesto seleciona o renderer 3D, sprites 2D, animação, gizmos, carregamento de cenas, imagens, janela e integração egui. O conjunto dispensa áudio e gamepad. Bibliotecas transitivas do renderer continuam necessárias. A fonte de ícones é incorporada ao executável.
 
-[^1]: Configuração do `App` e sistemas iniciais em `src/main.rs` (linhas 1–96).
-[^2]: Implementação de `CameraRig`, `ray_aabb_hit` e testes unitários em `src/camera.rs` (linhas 1–263).
-[^3]: `ViewerState`, sistemas de teclado/gizmo e testes unitários em `src/scene.rs` (linhas 1–509).
-[^4]: `EditorWorld`, `EditorQueries` e `editor_ui` em `src/ui.rs` (linhas 1–103).
+A interface usa o toolkit egui existente. A estrutura de painéis e a iconografia têm referência no Renzora. Docking com janelas flutuantes e múltiplos viewports ainda depende de implementação.
+
+## Arquivos externos
+
+O editor permite carregar caminhos externos selecionados pelo usuário, incluindo as dependências relativas de GLTF. AssetPlugin usa UnapprovedPathMode::Allow para viabilizar arquivos fora da pasta assets. Modelos locais podem referenciar outros arquivos locais. O aplicativo deve abrir projetos de origem conhecida. Os arquivos Rust do projeto são encaminhados ao editor externo.
+
+## Atualização em repouso
+
+Sem animação, rotação de câmera, arrasto ou tecla pressionada, a janela usa atualização reativa com intervalo de 100 ms. Durante interação e reprodução, o modo é contínuo. Fora de foco, o intervalo é 250 ms. A janela responde a eventos de entrada e o MCP continua sendo processado.

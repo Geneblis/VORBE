@@ -1,69 +1,108 @@
 # VORBE
 
-**VORBE** (*My Very Own Rust Bevy Engine*) é um visualizador de cenas e editor de viewport construído em **Rust**, **Bevy 0.20.1** e **bevy_egui 0.43.1**.
+**Seu projeto Bevy em uma janela.** Abra cenas, explore assets e acompanhe o cliente MCP conectado ao viewport.
 
-## Recursos Principais
+[![Rust](https://img.shields.io/badge/Rust-edi%C3%A7%C3%A3o%202024-dea584?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Bevy](https://img.shields.io/badge/Bevy-0.20.1-769bff?style=for-the-badge&logo=bevy)](https://bevy.org/)
+[![MCP](https://img.shields.io/badge/MCP-stdio-9d5bff?style=for-the-badge)](.docs/mcp.md)
+[![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-75c9b7?style=for-the-badge)](LICENSE)
 
-- **Carregamento de assets 3D e 2D**: cenas `.gltf` / `.glb` no viewport 3D e imagens `.png` / `.jpg` / `.jpeg` no viewport 2D.
-- **Navegação estilo Godot**: modo Freelook (`RMB + WASD/Q/E`), Orbit (`MMB`), Pan (`Shift + MMB`), Zoom (`Scroll` ou `Ctrl + MMB`) e controle de velocidade no voo.
-- **Seleção e Transformação 3D**: seleção por clique (raycast AABB), gizmos visuais de `Select`, `Move`, `Rotate` e `Scale`, com trava de eixo opcional (`X`, `Y` ou `Z`).
-- **Criação de Entidades**: menu `＋ Add Entity` para instanciar `Cube`, `Sphere`, `Plane`, `Point Light` e `Empty` diretamente na cena.
-- **Editor completo**:
-  - **Barra superior**: menus `File`, `Edit`, `View`, `Debug`, `Project`, `Help` e botões funcionais de `Play` (`▶`) e `Pause` (`Ⅱ`) em modo turntable.
-  - **Painel direito**: abas `Scene Tree` (com filtro em tempo real), `Import` (configurações de câmera, escala e iluminação), `Components` (Transform em graus, Visibility e ações), `Resources` (`ClearColor`, `GlobalAmbientLight`, `CameraRig`) e `Systems` (FPS, frame time e contadores).
-  - **Painel inferior**: abas `Project` (varredura de pasta e carregamento em 1 clique), `Assets` (entidades ativas) e `Console` (logs do editor).
+[![Stars](https://img.shields.io/github/stars/Geneblis/VORBE?style=flat-square&color=9270ff)](https://github.com/Geneblis/VORBE/stargazers)
+[![Forks](https://img.shields.io/github/forks/Geneblis/VORBE?style=flat-square&color=769bff)](https://github.com/Geneblis/VORBE/forks)
+[![Issues](https://img.shields.io/github/issues/Geneblis/VORBE?style=flat-square&color=75c9b7)](https://github.com/Geneblis/VORBE/issues)
+[![Em desenvolvimento](https://img.shields.io/badge/Status-Em%20desenvolvimento-9270ff?style=flat-square)](.docs/implementation-status.md)
 
-## Controles e Atalhos
+[Visão geral](#visão-geral) · [Começar](#começar) · [Conexão MCP](#conexão-mcp) · [Tecnologias](#tecnologias) · [Atalhos](#atalhos) · [Contribuir](#contribuir)
 
-### Viewport 3D (estilo Godot)
+![Viewport do VORBE com cena 3D, inspetor e explorador em grade](assets/previews/vorbe.jpg)
 
-| Entrada | Ação |
+## Visão geral
+
+O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para inspecionar cenas e fazer ajustes visuais durante o trabalho em projetos Bevy. O código do aplicativo é Rust e a documentação é em português.
+
+| Área | O que dá para fazer |
 | --- | --- |
-| `RMB + Arrastar` | Freelook (olhar ao redor mantendo a posição da câmera) |
-| `RMB + W / A / S / D` | Voar para frente, esquerda, trás, direita |
-| `RMB + E / Q` | Subir / descer durante o voo |
-| `RMB + Shift / Alt` | Acelerar (`2.5x`) / desacelerar (`0.3x`) o voo |
-| `RMB + Scroll` | Ajustar velocidade base de voo |
-| `MMB + Arrastar` | Orbitar em volta do alvo |
-| `Shift + MMB` | Pan (mover no plano da câmera) |
-| `Ctrl + MMB` ou `Scroll` | Zoom |
-| `LMB Clique` | Selecionar entidade via raycast |
-| `LMB Arrastar` | Aplicar ferramenta ativa (`Move` / `Rotate` / `Scale`) |
-| `X` / `Y` / `Z` (durante arrasto) | Travar transformação no eixo escolhido |
+| Viewport | Abrir GLTF/GLB e imagens. Selecionar, mover, girar e escalar entidades. Reproduzir clipes GLTF e ajustar a luz solar da prévia |
+| Hierarquia e inspetor | Filtrar nós, conferir a visibilidade herdada, inspecionar transformações e ajustar materiais StandardMaterial |
+| Content | Navegar por pastas, alternar grade e lista, buscar arquivos, criar pastas e personalizar suas cores. O duplo clique abre modelos e imagens no viewport e encaminha os demais ao editor externo |
+| Agents | Conferir o cliente conectado, sua versão e o resultado da última ferramenta MCP na aba ao lado do Console |
+| Layout | Redimensionar e recolher os painéis. A reprodução fica no canto superior direito |
 
-### Ferramentas e Ações
+Os ajustes de cena, materiais e iluminação pertencem à sessão atual. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
 
-| Tecla | Ação |
+## Começar
+
+1. Instale a versão estável do Rust pelo rustup, um linker nativo e um driver gráfico compatível com Bevy/wgpu. Consulte os pacotes do seu sistema. [Guia de instalação](.docs/setup.md)
+2. Clone o repositório e entre na pasta.
+
+   ```sh
+   git clone https://github.com/Geneblis/VORBE.git
+   cd VORBE
+   ```
+
+3. Compile e abra um modelo.
+
+   ```sh
+   cargo build --locked
+   cargo run --locked -- --open /caminho/absoluto/modelo.glb
+   ```
+
+### Dicas de uso
+
+- Abra a pasta do projeto em **Folder…**. Use as setas do caminho para subir, a busca para filtrar e o ícone de pasta com sinal de adição para criar uma pasta.
+- Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
+- Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
+- Em **Import**, ajuste a luz solar, as sombras e o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
+
+## Conexão MCP
+
+No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O VORBE exibe a cena e executa as ferramentas de inspeção e ajuste. A conversa fica no aplicativo cliente.
+
+Abra **Agents**, ao lado de **Console**, para copiar a configuração, conferir o cliente e ver a última ferramenta executada. [Guia MCP e configuração](.docs/mcp.md)
+
+![Aba Agents ao lado do Console exibindo o cliente MCP conectado](assets/previews/materials.jpg)
+
+## Tecnologias
+
+| Dependência | Papel |
 | --- | --- |
-| `Q` / `W` / `E` / `R` | Alternar entre `Select`, `Move`, `Rotate` e `Scale` |
-| `F` | Focar câmera na entidade selecionada (ou resetar visão 2D) |
-| `G` | Mostrar / ocultar grid |
-| `Espaço` | Play / Pause da rotação turntable (3D) |
-| `Delete` / `Backspace` | Excluir entidade selecionada |
+| Rust 2024 | Código do aplicativo |
+| Bevy 0.20.1 | Cenas, renderer, animação, imagens e ECS |
+| bevy_egui 0.43.1 | Interface nativa |
+| rfd 0.17 | Seleção de arquivos e pastas |
+| serde_json 1 | Protocolo MCP e preferências locais |
+| Phosphor | Fonte de ícones incorporada |
 
-### Viewport 2D
+A referência de operação é **8–16 GB de RAM**, com objetivo de reduzir o uso em cenas pequenas. A meta de armazenamento do repositório é **até 20 GB**. `target/`, o toolchain e os assets abertos são medidos separadamente. O tamanho do projeto aberto influencia a memória usada em execução. [Arquitetura](.docs/architecture.md)
 
-- `MMB` / `RMB + Arrastar` ou `WASD` / `Setas`: mover câmera (pan).
-- `Scroll`: zoom.
-- `F`: resetar zoom e posição.
+## Atalhos
 
-## Arquitetura
+| Ação | Controle |
+| --- | --- |
+| Voar pela cena | Botão direito + WASD, Q e E |
+| Orbitar | Botão do meio + arrastar |
+| Deslocar a câmera | Shift + botão do meio |
+| Zoom | Scroll |
+| Selecionar, mover, girar e escalar | Q, W, E e R |
+| Focar a seleção | F ou duplo clique na hierarquia |
+| Abrir o item selecionado no explorador | Enter ou duplo clique |
 
-- `src/main.rs`: inicialização do `App` Bevy, plugins e registro dos sistemas.
-- `src/camera.rs`: matemática da câmera 3D/2D (`CameraRig`), presets (`Perspective`, `Top`, `Front`, `Right`) e interseção raio-AABB (`ray_aabb_hit`).
-- `src/scene.rs`: estado global (`ViewerState`), varredura de assets, spawn/remoção de entidades, manipulação de transformações, atalhos de teclado e renderização de gizmos.
-- `src/ui.rs`: interface `bevy_egui`, máquina de estados de ponteiro do viewport e janela de ajuda.
+[Guia da interface](.docs/topics/interface.md) · [Índice da documentação](.docs/index.md)
 
-## Como Executar e Testar
+## Estrutura do projeto
 
-```powershell
-cargo run
-cargo test
-cargo check --all-targets
-```
+| Caminho | Conteúdo |
+| --- | --- |
+| `src/` | Aplicativo Rust, viewport, explorador e ponte MCP |
+| `assets/` | Fonte Phosphor e capturas do projeto |
+| `.docs/` | Guias, arquitetura e tabela de implementação |
 
-> **Dica sobre o tamanho da pasta `target/`**: em modo debug, o Bevy gera arquivos de símbolos (`.pdb`) e cache incremental grandes (~8–10 GB). Para reduzir para ~2 GB, defina `debug = 0` em `[profile.dev.package."*"]` e `incremental = false` em `[profile.dev]` no `Cargo.toml`, ou use `cargo sweep` periodicamente.
+## Contribuir
 
-## Documentação
+Para propor mudanças, abra uma issue ou um pull request. Num relato de erro, inclua o sistema operacional, a versão do Rust, os passos para reproduzir e o que apareceu no Console. Execute `cargo fmt --check` e `cargo test --locked` antes de enviar. [Issues do VORBE](https://github.com/Geneblis/VORBE/issues)
 
-A documentação de alto nível em Markdown fica em `.docs/`; comece por [`.docs/index.md`](.docs/index.md).
+## Créditos e licença
+
+A organização do viewport e a iconografia usam o Renzora Engine como referência. A fonte Phosphor veio do commit `163266c97dd8d28a496da6b76a85745c4ce18432` do Renzora e acompanha suas licenças em `assets/fonts`. As capturas usam a cena Animated Cube, contribuída por Norbert Nopper ao Khronos Group. [Renzora Engine](https://github.com/renzora/engine) · [Phosphor Icons](https://github.com/phosphor-icons/core)
+
+O VORBE é distribuído sob a licença MIT. Badges do GitHub que consultam dados públicos dependem da visibilidade do repositório. [Licença](LICENSE) · [Contribuidores](https://github.com/Geneblis/VORBE/graphs/contributors)

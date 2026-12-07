@@ -1,39 +1,32 @@
-# Configuração e Build
+# Compilação e execução
 
-Guia de requisitos, execução e testes do VORBE, além de dicas para reduzir o tamanho de artefatos de debug.
+Instale Rust estável com suporte à edição 2024 e o linker da plataforma. No Windows, use Visual Studio Build Tools com C++. Em Linux, são necessários um compilador C, pkg-config e bibliotecas de desenvolvimento para a janela e os diálogos nativos usados pelo Bevy e rfd. Drivers Vulkan ou outra API suportada por wgpu são necessários em execução.
 
-## Pré-requisitos
-
-- **Rust Toolchain** (edição 2024) com `cargo` e `rustc`.
-- **Visual Studio Build Tools** (Windows) com componente C++ (`link.exe`) para compilação de scripts e binários nativos.
-
-## Comandos Principais
-
-```powershell
-cargo run
-cargo test
+```sh
 cargo check --all-targets
+cargo test
+cargo run -- --open /caminho/cena.glb
+cargo build --release -j 2
 ```
 
-O manifesto declara `bevy` (`0.20.1`), `bevy_egui` (`0.43.1`) e `rfd` (`0.17`), utilizando `opt-level = 1` para o pacote principal e `opt-level = 3` para dependências em modo `dev`, garantindo fluidez no viewport mesmo durante o desenvolvimento.[^1]
+O executável fica em `target/release/vorbe`, com extensão `.exe` no Windows. A fonte Phosphor é incorporada. Distribua também a licença do VORBE e as licenças em `assets/fonts`.
 
-## Redução do Tamanho da Pasta `target/`
+## Orçamento de memória e disco
 
-Em modo debug padrão, os símbolos de depuração das dependências (`.pdb` / DWARF) e o cache incremental fazem a pasta `target/` crescer para cerca de 8–10 GB. Para aproximá-la de ~2 GB sem perder desempenho no viewport:
+O perfil dev usa debug zero, incremental desativado e otimização de dependências em nível 2. O perfil release usa otimização por tamanho, LTO thin, uma unidade de geração de código e remoção de símbolos. Limite jobs em máquinas com pouca memória.
 
-```toml
-[profile.dev]
-debug = "line-tables-only"
-opt-level = 1
-incremental = false
+A meta de 8–16 GB de RAM refere-se ao processo editor com uma cena que caiba nesse orçamento. Instalação deve buscar até 20 GB para o repositório. Toolchain, cache Cargo e artefatos de compilação têm custos próprios e podem exceder esse orçamento durante o desenvolvimento.
 
-[profile.dev.package."*"]
-debug = 0
-opt-level = 2
-```
+Para medir o consumo em Linux, use um executável release com uma cena representativa e registre RSS máximo, tempo de carregamento, FPS e disco instalado. Meça cenas pequenas, texturas grandes e GLTF animados. Registre também driver, GPU e resolução. Uma compilação aprovada confirma compatibilidade de código, enquanto o orçamento depende dessas medições de execução.
 
-Também é possível compartilhar um único diretório de build entre projetos via variável `CARGO_TARGET_DIR` ou limpar artefatos antigos com `cargo sweep`.
+Os presets de qualidade, carregamento sob demanda de texturas e descarte por orçamento ainda estão pendentes. Sombras começam desativadas e o alcance da câmera começa em 500 unidades.
 
-## Referências
+## Validação desta versão
 
-[^1]: Dependências e perfis de compilação em `Cargo.toml` (linhas 1–16).
+Foram aprovados `cargo check --all-targets --locked`, `cargo fmt --check`, `cargo build` e 15 testes. O teste gráfico abriu um GLTF AnimatedCube com texturas externas, hierarquia e reprodução de animação. O MCP foi exercitado pelo transporte stdio com inspeção, translação, visibilidade, seleção e iluminação.
+
+O executável de desenvolvimento mediu cerca de 190 MiB. A cena pequena consumiu aproximadamente 480–506 MiB de RSS usando Mesa llvmpipe em CPU. O cache de compilação ficou próximo de 2,6 GiB durante os testes. Esses valores variam com toolchain, plataforma e assets.
+
+A árvore de fontes, documentação, fontes de ícones e capturas tem aproximadamente 1 MiB. O histórico Git e os assets dos projetos abertos precisam de medição própria. As dependências do Cargo são baixadas no ambiente de desenvolvimento e `target/` permanece no gitignore.
+
+A validação gráfica foi feita em Linux com renderização por software. Desempenho em GPU, builds Windows/macOS, shaders personalizados, partículas e projetos Bevy arbitrários continuam sem validação nesta versão.
