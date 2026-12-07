@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 pub const PITCH_LIMIT: f32 = 1.54;
 pub const MIN_DISTANCE: f32 = 0.25;
-pub const MAX_DISTANCE: f32 = 500.0;
+pub const MAX_DISTANCE: f32 = 3_000.0;
 pub const MIN_FLY_SPEED: f32 = 0.5;
 pub const MAX_FLY_SPEED: f32 = 60.0;
 

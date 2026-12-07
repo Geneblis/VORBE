@@ -79,6 +79,8 @@ pub enum BottomTab {
     #[default]
     Project,
     Assets,
+    Lighting,
+    World,
     Console,
     Agents,
 }
@@ -98,7 +100,8 @@ pub enum RightBottomTab {
     Systems,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PrimitiveKind {
     Cube,
     Sphere,
@@ -117,6 +120,7 @@ pub struct AssetEntry {
 #[derive(Resource)]
 pub struct ViewerState {
     pub source_path: Option<PathBuf>,
+    pub scene_path: Option<PathBuf>,
     pub display_name: String,
     pub kind: ContentKind,
     pub root: Option<Entity>,
@@ -147,6 +151,7 @@ pub struct ViewerState {
     pub project_dir: PathBuf,
     pub scanned_assets: Vec<AssetEntry>,
     pub console_logs: Vec<String>,
+    pub console_command: String,
     pub egui_wants_keyboard: bool,
     pub spawn_counter: u32,
 }
@@ -158,6 +163,7 @@ impl Default for ViewerState {
         let project_dir = if assets_dir.is_dir() { assets_dir } else { cwd };
         let mut state = Self {
             source_path: None,
+            scene_path: None,
             display_name: String::new(),
             kind: ContentKind::Empty,
             root: None,
@@ -188,6 +194,7 @@ impl Default for ViewerState {
             project_dir,
             scanned_assets: Vec::new(),
             console_logs: vec!["[VORBE] Ready — open an asset or add an entity to begin".into()],
+            console_command: String::new(),
             egui_wants_keyboard: false,
             spawn_counter: 0,
         };
@@ -316,7 +323,7 @@ pub fn pick_asset() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(
             "VORBE supported assets",
-            &["gltf", "glb", "png", "jpg", "jpeg"],
+            &["gltf", "glb", "png", "jpg", "jpeg", "json"],
         )
         .add_filter("3D scenes", &["gltf", "glb"])
         .add_filter("2D images", &["png", "jpg", "jpeg"])
@@ -340,6 +347,7 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
         }
     }
     state.source_path = None;
+    state.scene_path = None;
     state.display_name.clear();
     state.kind = ContentKind::Empty;
     state.selected = None;
@@ -506,6 +514,7 @@ pub fn spawn_primitive(
             .id(),
     };
 
+    commands.entity(entity).insert(kind);
     state.selected = Some(entity);
     state.log(format!("Spawned {kind:?} (#{idx})"));
     entity
