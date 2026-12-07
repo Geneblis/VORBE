@@ -22,6 +22,8 @@ Criar sistemas de poder criar scenes, peak mundos tb, como tamanho maximo, coisa
 
 Analise tambem as imagens por possiveis novas melhorias, e veja tambem o proprio repositorio da https://github.com/renzora/engine e ativamente procure no codigo por melhorias ou direto puxar o mesmo codigo, adaptando ela para as necessidades do VORBE. Suplementar ainda no VORBE q ele sempre busca ser uma opção simples para tarefas que enolvam fazer jogos em RUST com BEVY, pois ele é apenas um visualizador com algumas pequenas ferramentas amais, ok?
 
+ao terminar, remova do redmea a parte dos icones, pois agr vc vai importar diretamente daqui: https://github.com/phosphor-icons/core, colocando as dividas referencias, direto no projeto.
+
 
 exemplo que tem no MD do Hotline Marcos que citei:
 
