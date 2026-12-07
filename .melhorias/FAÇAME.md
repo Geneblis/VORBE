@@ -11,3 +11,5 @@ Aprimore o Readme colocando https://github.com/Geneblis/HotlineMarcos esse repos
 sobre o MCP e o CLI, foque mais no MCP com suporte a CLI como fallback do console da propria Engine.
 
 Oferece apenas suporte detalhado ao MCP e deixe o CLI como algo adicional, pq os erros ja são fornecidos pelo BEVY, então foque apenas no MCP quando eu pedir melhorias nas imagens
+
+e tb verifique e aplique melhorias de conteudo (ferramentas adicionais) que tem na Renroza engine que possam ser colocados no VORBE, junto com deixar os metodos de MCP o mais eficiente possiveis para consumo minimo de tokens para um dado projeto.
