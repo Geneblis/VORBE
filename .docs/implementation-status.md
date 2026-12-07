@@ -14,6 +14,6 @@ Este documento acompanha o que já foi implementado e os recursos ainda pendente
 | Integração IA | CLI para abrir assets e MCP stdio para consultar e ajustar a sessão | Persistência de cena e integração com projetos Bevy arbitrários |
 | Estrutura visual | Hierarquia à esquerda, viewport central, inspector à direita, explorador virtualizado inferior, gradiente VORBE e ícones Phosphor usados pelo Renzora | Docking, múltiplos viewports e migração Ember |
 | Física e 2D | Navegação e imagens 2D existentes | Simulação, tilemaps, colisão e orientação de grades |
-| Recursos | Features selecionadas, sombras desativadas e perfis menores | Medição de RAM e instalação, orçamento de assets e streaming |
+| Recursos | Features selecionadas, sombras desativadas, lista virtualizada, atualização reativa e medição inicial de RAM | Benchmark em GPU, instalação release, orçamento de assets e streaming |
 
 A adaptação mantém a base VORBE. A adoção integral do workspace Renzora envolve o Bevy modificado e o shell Ember daquele projeto, além de funcionalidades além do viewport.

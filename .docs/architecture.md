@@ -33,3 +33,11 @@ Modelos GLTF/GLB e imagens PNG/JPG/JPEG usam AssetServer. Arquivos de texto e ou
 O manifesto seleciona o renderer 3D, sprites 2D, animação, gizmos, carregamento de cenas, imagens, janela e integração egui. O conjunto dispensa áudio e gamepad. Bibliotecas transitivas do renderer continuam necessárias. A fonte de ícones é incorporada ao executável.
 
 A interface usa o toolkit egui existente. A estrutura de painéis e a iconografia têm referência no Renzora. Docking com janelas flutuantes e múltiplos viewports ainda depende de implementação.
+
+## Arquivos externos
+
+O editor permite carregar caminhos externos selecionados pelo usuário, incluindo as dependências relativas de GLTF. AssetPlugin usa UnapprovedPathMode::Allow para viabilizar arquivos fora da pasta assets. Modelos locais podem referenciar outros arquivos locais. O aplicativo deve abrir projetos de origem conhecida. Os arquivos Rust do projeto são encaminhados ao editor externo.
+
+## Atualização em repouso
+
+Sem animação, rotação de câmera, arrasto ou tecla pressionada, a janela usa atualização reativa com intervalo de 100 ms. Durante interação e reprodução, o modo é contínuo. Fora de foco, o intervalo é 250 ms. A janela responde a eventos de entrada e o MCP continua sendo processado.
