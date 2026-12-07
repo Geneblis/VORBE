@@ -1,6 +1,8 @@
 # VORBE
 
-**Seu projeto Bevy em uma janela.** Abra cenas, explore assets e acompanhe o cliente MCP conectado ao viewport.
+![VORBE, viewport Bevy em Rust com MCP](assets/previews/banner.png)
+
+**Seu projeto Bevy em uma janela.** Um visualizador em Rust para explorar projetos Bevy, testar a cena e trabalhar com um agente conectado por MCP.
 
 [![Rust](https://img.shields.io/badge/Rust-edi%C3%A7%C3%A3o%202024-dea584?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Bevy](https://img.shields.io/badge/Bevy-0.20.1-769bff?style=for-the-badge&logo=bevy)](https://bevy.org/)
@@ -12,13 +14,13 @@
 [![Issues](https://img.shields.io/github/issues/Geneblis/VORBE?style=flat-square&color=75c9b7)](https://github.com/Geneblis/VORBE/issues)
 [![Em desenvolvimento](https://img.shields.io/badge/Status-Em%20desenvolvimento-9270ff?style=flat-square)](.docs/implementation-status.md)
 
-[Visão geral](#visão-geral) · [Começar](#começar) · [Conexão MCP](#conexão-mcp) · [Tecnologias](#tecnologias) · [Atalhos](#atalhos) · [Contribuir](#contribuir)
+[Visão geral](#visão-geral) · [Começar](#começar) · [Conexão MCP](#conexão-mcp) · [Prévias](#prévias) · [Tecnologias](#tecnologias) · [Atalhos](#atalhos) · [Contribuir](#contribuir)
 
 ![Viewport do VORBE com cena 3D, inspetor e explorador em grade](assets/previews/vorbe.jpg)
 
 ## Visão geral
 
-O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para inspecionar cenas e fazer ajustes visuais durante o trabalho em projetos Bevy. O código do aplicativo é Rust e a documentação é em português.
+O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para inspecionar cenas e fazer ajustes visuais durante o trabalho em projetos Bevy. O editor reúne inspeção, ajustes e testes de prévia para projetos feitos em Rust com Bevy.
 
 | Área | O que dá para fazer |
 | --- | --- |
@@ -26,9 +28,11 @@ O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para insp
 | Hierarquia e inspetor | Filtrar nós, conferir a visibilidade herdada, inspecionar transformações e ajustar materiais StandardMaterial |
 | Content | Navegar por pastas, alternar grade e lista, buscar arquivos, criar pastas e personalizar suas cores. O duplo clique abre modelos e imagens no viewport e encaminha os demais ao editor externo |
 | Agents | Conferir o cliente conectado, sua versão e o resultado da última ferramenta MCP na aba ao lado do Console |
+| Mundo e iluminação | Medir as dimensões dos meshes, enquadrar o mundo, configurar luz solar e ambiente e testar uma queda sobre um plano |
+| Cenas VORBE | Criar, salvar e reabrir uma cena com primitivas, um asset de origem e configurações de prévia |
 | Layout | Redimensionar e recolher os painéis. A reprodução fica no canto superior direito |
 
-Os ajustes de cena, materiais e iluminação pertencem à sessão atual. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
+A opção **Save scene** grava as primitivas, o asset de origem, as poses das raízes e os parâmetros de luz e mundo. Materiais e ajustes em nós internos de um GLTF ficam na sessão atual. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
 
 ## Começar
 
@@ -52,15 +56,27 @@ Os ajustes de cena, materiais e iluminação pertencem à sessão atual. A tabel
 - Abra a pasta do projeto em **Folder…**. Use as setas do caminho para subir, a busca para filtrar e o ícone de pasta com sinal de adição para criar uma pasta.
 - Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
 - Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
-- Em **Import**, ajuste a luz solar, as sombras e o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
+- Abra **Lighting** para ajustar o sol, as sombras e a luz ambiente. Use **World** para medir e testar a queda. **Import** mantém o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
 
 ## Conexão MCP
 
-No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O VORBE exibe a cena e executa as ferramentas de inspeção e ajuste. A conversa fica no aplicativo cliente.
+No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O agente pode criar cenas, adicionar primitivas, mover, girar e escalar entidades, ajustar o sol e testar a gravidade. A conversa fica no aplicativo cliente.
 
 Abra **Agents**, ao lado de **Console**, para copiar a configuração, conferir o cliente e ver a última ferramenta executada. [Guia MCP e configuração](.docs/mcp.md)
 
+Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade pelo ID para obter seus detalhes. Por exemplo, envie `{"entity":"ID","scale":[1.5,2,1]}` para `set_transform`. Os demais campos da transformação mantêm seus valores. Use os comandos do **Console** para operações locais, digitando `help`.
+
 ![Aba Agents ao lado do Console exibindo o cliente MCP conectado](assets/previews/materials.jpg)
+
+## Prévias
+
+**Iluminação.** Ajuste intensidade em lux, direção, cor e sombras do sol. A luz ambiente e três presets ajudam a revisar a leitura das formas.
+
+![Painel Lighting ajustando o sol e as sombras no viewport](assets/previews/lighting.jpg)
+
+**Gravidade e tamanho do mundo.** Meça o volume dos meshes ou ajuste a dimensão máxima de referência. Eleve a entidade e use **Drop selected** para ver a queda até o plano de teste. **Restore** recupera a posição inicial e **Keep position** mantém o resultado. O teste usa um plano horizontal e as caixas dos meshes.
+
+![Painel World com dimensões da cena e teste de queda concluído](assets/previews/gravity.jpg)
 
 ## Tecnologias
 
@@ -71,7 +87,7 @@ Abra **Agents**, ao lado de **Console**, para copiar a configuração, conferir 
 | bevy_egui 0.43.1 | Interface nativa |
 | rfd 0.17 | Seleção de arquivos e pastas |
 | serde_json 1 | Protocolo MCP e preferências locais |
-| Phosphor | Fonte de ícones incorporada |
+| image | Miniaturas locais para imagens PNG e JPEG |
 
 A referência de operação é **8–16 GB de RAM**, com objetivo de reduzir o uso em cenas pequenas. A meta de armazenamento do repositório é **até 20 GB**. `target/`, o toolchain e os assets abertos são medidos separadamente. O tamanho do projeto aberto influencia a memória usada em execução. [Arquitetura](.docs/architecture.md)
 
@@ -103,6 +119,6 @@ Para propor mudanças, abra uma issue ou um pull request. Num relato de erro, in
 
 ## Créditos e licença
 
-A organização do viewport e a iconografia usam o Renzora Engine como referência. A fonte Phosphor veio do commit `163266c97dd8d28a496da6b76a85745c4ce18432` do Renzora e acompanha suas licenças em `assets/fonts`. As capturas usam a cena Animated Cube, contribuída por Norbert Nopper ao Khronos Group. [Renzora Engine](https://github.com/renzora/engine) · [Phosphor Icons](https://github.com/phosphor-icons/core)
+O Renzora Engine serviu de referência para a organização do viewport e do explorador. A captura do explorador inclui texturas da amostra Animated Cube, contribuída por Norbert Nopper ao Khronos Group. [Renzora Engine](https://github.com/renzora/engine)
 
 O VORBE é distribuído sob a licença MIT. Badges do GitHub que consultam dados públicos dependem da visibilidade do repositório. [Licença](LICENSE) · [Contribuidores](https://github.com/Geneblis/VORBE/graphs/contributors)
