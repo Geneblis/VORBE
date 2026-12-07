@@ -94,7 +94,9 @@ pub fn editor_ui(
     draw_scene_panel(&mut viewport_ui, &mut state, &mut world, &mut queries);
     draw_left_toolbar(&mut viewport_ui, &mut state, &queries.global_transforms);
     draw_central_viewport(&mut viewport_ui, &mut state, &mut world, &mut queries);
-    world.documents.ui(ctx);
+    for error in world.documents.poll() {
+        state.log(error);
+    }
     draw_animation_window(ctx, &mut world.preview);
     draw_help_window(ctx, &mut state);
 
@@ -159,7 +161,7 @@ fn draw_top_bar(
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("◈ VORBE").size(19.0).strong().color(Color32::WHITE));
+                    ui.label(egui::RichText::new("\u{e1da} VORBE").size(19.0).strong().color(Color32::WHITE));
                     ui.add_space(18.0);
 
                     ui.menu_button("File", |ui| {
@@ -305,7 +307,7 @@ fn draw_top_bar(
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("◆").color(Color32::from_rgb(210, 200, 255)));
+                    ui.label(egui::RichText::new("\u{e1da}").color(Color32::from_rgb(210, 200, 255)));
                     let tab_name = if state.display_name.is_empty() {
                         "Main scene"
                     } else {
@@ -340,7 +342,7 @@ fn draw_status_bar(viewport_ui: &mut egui::Ui, state: &ViewerState, world: &Edit
             let dt = world.time.delta_secs();
             let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("◆").color(BLUE));
+                ui.label(egui::RichText::new("\u{e1da}").color(BLUE));
                 ui.label(egui::RichText::new(&state.status).color(MUTED).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -373,13 +375,22 @@ fn draw_bottom_panel(
         )
         .show(viewport_ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.selectable_label(state.bottom_tab == BottomTab::Project, "\u{e24a} Project").clicked() {
+                if ui
+                    .selectable_label(state.bottom_tab == BottomTab::Project, "\u{e24a} Project")
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Project;
                 }
-                if ui.selectable_label(state.bottom_tab == BottomTab::Assets, "Assets").clicked() {
+                if ui
+                    .selectable_label(state.bottom_tab == BottomTab::Assets, "Assets")
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Assets;
                 }
-                if ui.selectable_label(state.bottom_tab == BottomTab::Console, "Console").clicked() {
+                if ui
+                    .selectable_label(state.bottom_tab == BottomTab::Console, "Console")
+                    .clicked()
+                {
                     state.bottom_tab = BottomTab::Console;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -411,59 +422,85 @@ fn draw_bottom_panel(
 
             match state.bottom_tab {
                 BottomTab::Project => {
-                    let entries = state.scanned_assets.clone();
-                    let mut load_target = None;
-                    egui::ScrollArea::horizontal().id_salt("asset_browser_scroll").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if entries.is_empty() {
-                                asset_tile(ui, "scenes", "⌂", false);
-                                asset_tile(ui, "models", "\u{e1da}", false);
-                                asset_tile(ui, "textures", "▧", false);
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new("No supported assets in selected folder · double-click to open")
-                                        .color(MUTED),
-                                );
-                            } else {
-                                for entry in &entries {
-                                    let icon = if entry.kind == ContentKind::Image2d { "▧" } else { "\u{e1da}" };
-                                    let selected = state.source_path.as_ref() == Some(&entry.path);
-                                    if asset_tile(ui, &entry.name, icon, selected).double_clicked() {
-                                        load_target = Some(entry.path.clone());
-                                    }
+                    let mut open_target = None;
+                    if ui.button("\u{e24a} Parent folder").clicked() {
+                        if let Some(parent) = state.project_dir.parent() {
+                            state.project_dir = parent.to_path_buf();
+                            state.refresh_project_assets();
+                        }
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("asset_browser_scroll")
+                        .show_rows(ui, 24.0, state.scanned_assets.len(), |ui, rows| {
+                            for index in rows {
+                                let entry = &state.scanned_assets[index];
+                                let icon = if entry.is_directory {
+                                    "\u{e24a}"
+                                } else if entry.kind == ContentKind::Model3d {
+                                    "\u{e1da}"
+                                } else {
+                                    "\u{e230}"
+                                };
+                                let selected = state.source_path.as_ref() == Some(&entry.path);
+                                if ui
+                                    .selectable_label(selected, format!("{icon} {}", entry.name))
+                                    .on_hover_text(entry.path.display().to_string())
+                                    .double_clicked()
+                                {
+                                    open_target = Some(entry.path.clone());
                                 }
                             }
                         });
-                    });
-                    if let Some(path) = load_target {
-                        if crate::scene::classify_asset_path(&path) == Some(ContentKind::Empty) {
-                            world.documents.open(path);
-                        } else {
+                    if let Some(path) = open_target {
+                        if path.is_dir() {
+                            state.project_dir = path;
+                            state.refresh_project_assets();
+                        } else if matches!(
+                            crate::scene::classify_asset_path(&path),
+                            Some(ContentKind::Model3d | ContentKind::Image2d)
+                        ) {
                             let ids = collect_editor_ids(queries);
                             load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+                        } else if let Err(error) = world.documents.open(path) {
+                            state.log(format!("Cannot open external editor: {error}"));
                         }
                     }
                 }
+
                 BottomTab::Assets => {
-                    egui::ScrollArea::horizontal().id_salt("active_assets_scroll").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if queries.editor_entities.is_empty() {
-                                ui.label(egui::RichText::new("No active scene entities").color(MUTED));
-                            } else {
-                                for (entity, name) in &queries.editor_entities {
-                                    let label = name.map(|n| n.as_str()).unwrap_or("Entity");
-                                    let icon = if state.root == Some(entity) && state.kind == ContentKind::Image2d {
-                                        "▧"
-                                    } else {
-                                        "\u{e1da}"
-                                    };
-                                    if asset_tile(ui, label, icon, state.selected == Some(entity)).clicked() {
-                                        state.selected = Some(entity);
+                    egui::ScrollArea::horizontal()
+                        .id_salt("active_assets_scroll")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if queries.editor_entities.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No active scene entities")
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for (entity, name) in &queries.editor_entities {
+                                        let label = name.map(|n| n.as_str()).unwrap_or("Entity");
+                                        let icon = if state.root == Some(entity)
+                                            && state.kind == ContentKind::Image2d
+                                        {
+                                            "\u{e2ca}"
+                                        } else {
+                                            "\u{e1da}"
+                                        };
+                                        if asset_tile(
+                                            ui,
+                                            label,
+                                            icon,
+                                            state.selected == Some(entity),
+                                        )
+                                        .clicked()
+                                        {
+                                            state.selected = Some(entity);
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                    });
                 }
                 BottomTab::Console => {
                     ui.horizontal(|ui| {
@@ -514,7 +551,7 @@ fn draw_scene_panel(
                 {
                     state.right_top_tab = RightTopTab::Import;
                 }
-                ui.menu_button("＋", |ui| {
+                ui.menu_button("\u{e3d4}", |ui| {
                     draw_spawn_menu(ui, state, world);
                 });
             });
@@ -537,7 +574,7 @@ fn draw_scene_panel(
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
-                        ui.menu_button("＋  Add Entity", |ui| {
+                        ui.menu_button("\u{e3d4}  Add Entity", |ui| {
                             draw_spawn_menu(ui, state, world);
                         });
                     });
@@ -723,7 +760,7 @@ fn draw_components_tab(
         }
     }
     if let Ok(mut transform) = queries.transforms.get_mut(entity) {
-        egui::CollapsingHeader::new("↗  Transform")
+        egui::CollapsingHeader::new("\u{e0a4}  Transform")
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(egui::RichText::new("Translation").color(MUTED).small());
@@ -765,7 +802,7 @@ fn draw_components_tab(
     }
 
     if let Ok(mut vis) = queries.visibilities.get_mut(entity) {
-        egui::CollapsingHeader::new("◉  Visibility")
+        egui::CollapsingHeader::new("\u{e220}  Visibility")
             .default_open(true)
             .show(ui, |ui| {
                 let mut visible = *vis != Visibility::Hidden;
@@ -779,7 +816,7 @@ fn draw_components_tab(
             });
     }
 
-    egui::CollapsingHeader::new("◈  Entity")
+    egui::CollapsingHeader::new("\u{e1da}  Entity")
         .default_open(true)
         .show(ui, |ui| {
             let source_label = if state.root == Some(entity) {
@@ -886,10 +923,10 @@ fn draw_left_toolbar(
         .show(viewport_ui, |ui| {
             ui.vertical_centered(|ui| {
                 for (symbol, tip, tool) in [
-                    ("↖", "Select (Q)", EditorTool::Select),
-                    ("✥", "Move (W)", EditorTool::Move),
-                    ("⟳", "Rotate (E)", EditorTool::Rotate),
-                    ("▣", "Scale (R)", EditorTool::Scale),
+                    ("\u{e1dc}", "Select (Q)", EditorTool::Select),
+                    ("\u{e0a4}", "Move (W)", EditorTool::Move),
+                    ("\u{e036}", "Rotate (E)", EditorTool::Rotate),
+                    ("\u{e1d0}", "Scale (R)", EditorTool::Scale),
                 ] {
                     ui.add_space(4.0);
                     let active = state.tool == tool;
@@ -901,7 +938,7 @@ fn draw_left_toolbar(
                 }
                 ui.add_space(4.0);
                 let focus_btn =
-                    egui::Button::new(egui::RichText::new("⌖").size(18.0)).fill(PANEL_ALT);
+                    egui::Button::new(egui::RichText::new("\u{e1e2}").size(18.0)).fill(PANEL_ALT);
                 if ui
                     .add_sized([34.0, 34.0], focus_btn)
                     .on_hover_text("Focus Selected (F)")
@@ -965,7 +1002,7 @@ fn draw_central_viewport(
                             center + Vec2::new(96.0, 46.0),
                             Vec2::new(172.0, 34.0),
                         ),
-                        egui::Button::new("＋  Spawn Cube"),
+                        egui::Button::new("\u{e3d4}  Spawn Cube"),
                     )
                     .clicked()
                 {

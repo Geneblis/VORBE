@@ -111,6 +111,7 @@ pub struct AssetEntry {
     pub name: String,
     pub path: PathBuf,
     pub kind: ContentKind,
+    pub is_directory: bool,
 }
 
 #[derive(Resource)]
@@ -219,23 +220,29 @@ pub fn scan_directory(dir: &Path) -> Vec<AssetEntry> {
     let mut items = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() && !path.is_dir() {
             continue;
         }
-        let Some(kind) = classify_asset_path(&path) else {
-            continue;
-        };
+        let kind = classify_asset_path(&path).unwrap_or(ContentKind::Empty);
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Asset")
             .to_string();
-        items.push(AssetEntry { name, path, kind });
+        let is_directory = path.is_dir();
+        items.push(AssetEntry {
+            name,
+            path,
+            kind,
+            is_directory,
+        });
     }
     items.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
+        b.is_directory.cmp(&a.is_directory).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     items
 }

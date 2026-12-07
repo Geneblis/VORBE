@@ -195,3 +195,22 @@ pub fn update_animations(
         preview.restart = false;
     }
 }
+
+pub fn update_idle_mode(
+    state: Res<ViewerState>,
+    preview: Res<AnimationPreview>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut settings: ResMut<bevy::winit::WinitSettings>,
+) {
+    use bevy::winit::UpdateMode;
+    let active = state.playing
+        || preview.playing
+        || state.drag != crate::scene::ViewportDrag::None
+        || keys.get_pressed().next().is_some();
+    settings.focused_mode = if active {
+        UpdateMode::Continuous
+    } else {
+        UpdateMode::reactive(std::time::Duration::from_millis(100))
+    };
+    settings.unfocused_mode = UpdateMode::reactive_low_power(std::time::Duration::from_millis(250));
+}

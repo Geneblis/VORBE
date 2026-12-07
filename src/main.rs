@@ -45,7 +45,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "VORBE — My Very Own Rust Bevy Engine".into(),
-                        resolution: WindowResolution::new(1500, 940),
+                        resolution: WindowResolution::new(1200, 800),
                         resize_constraints: WindowResizeConstraints {
                             min_width: 960.0,
                             min_height: 620.0,
@@ -56,7 +56,7 @@ fn main() {
                     ..default()
                 })
                 .set(AssetPlugin {
-                    unapproved_path_mode: UnapprovedPathMode::Deny,
+                    unapproved_path_mode: UnapprovedPathMode::Allow,
                     ..default()
                 }),
         )
@@ -71,6 +71,7 @@ fn main() {
                 draw_viewport_gizmos,
                 preview::update_view_settings,
                 preview::update_animations,
+                preview::update_idle_mode,
             ),
         )
         .add_systems(EguiPrimaryContextPass, editor_ui)
