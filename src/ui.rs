@@ -54,6 +54,18 @@ pub struct EditorQueries<'w, 's> {
     global_transforms: Query<'w, 's, &'static GlobalTransform>,
     inherited_visibility: Query<'w, 's, &'static InheritedVisibility>,
     visibilities: Query<'w, 's, &'static mut Visibility>,
+    hierarchy_links: Query<
+        'w,
+        's,
+        (
+            Has<Mesh3d>,
+            Has<Sprite>,
+            Has<PointLight>,
+            Has<DirectionalLight>,
+            Has<SpotLight>,
+            Has<Camera>,
+        ),
+    >,
     material_handles: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
     model_parts:
         Query<'w, 's, (Entity, Option<&'static Name>), (With<Mesh3d>, Without<EditorEntity>)>,
@@ -336,7 +348,17 @@ pub(crate) fn paint_text(
 }
 
 fn collect_editor_ids(queries: &EditorQueries) -> Vec<Entity> {
-    queries.editor_entities.iter().map(|(e, _)| e).collect()
+    queries
+        .editor_entities
+        .iter()
+        .map(|(e, _)| e)
+        .filter(|&entity| {
+            queries
+                .hierarchy
+                .get(entity)
+                .is_ok_and(|(_, _, parent, _)| parent.is_none())
+        })
+        .collect()
 }
 
 fn draw_top_bar(
@@ -532,6 +554,9 @@ fn draw_top_bar(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
                         draw_transport(ui, state, &mut world.preview);
+                        let status = world.world_preview.gravity_status();
+                        let label = if world.world_preview.testing() { format!("Gravity · {status}") } else { "Gravity".into() };
+                        ui.menu_button(label, |ui| draw_gravity_controls(ui, state, world));
                     });
                 });
             });
@@ -804,7 +829,7 @@ fn draw_bottom_panel(
                     }
                 }
                 BottomTab::Lighting => draw_lighting_panel(ui, state, world),
-                BottomTab::World => draw_world_panel(ui, state, world),
+                BottomTab::World => draw_world_panel(ui, world),
                 BottomTab::Assets => {
                     egui::ScrollArea::horizontal()
                         .id_salt("active_assets_scroll")
@@ -1027,111 +1052,107 @@ fn draw_lighting_panel(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut E
         });
 }
 
-fn draw_world_panel(ui: &mut egui::Ui, state: &ViewerState, world: &mut EditorWorld) {
+fn draw_world_panel(ui: &mut egui::Ui, world: &mut EditorWorld) {
     egui::ScrollArea::vertical()
         .id_salt("world_settings")
         .show(ui, |ui| {
-            ui.columns(2, |cols| {
-                let left = &mut cols[0];
-                left.horizontal(|ui| {
-                    core_icon(
-                        ui,
-                        "planet",
-                        include_bytes!("../assets/icons/planet.png"),
-                        BLUE,
-                    );
-                    ui.heading("World bounds");
-                });
-                left.add(
-                    egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
-                        .logarithmic(true)
-                        .text("Max dimension"),
+            ui.horizontal(|ui| {
+                core_icon(
+                    ui,
+                    "planet",
+                    include_bytes!("../assets/icons/planet.png"),
+                    BLUE,
                 );
-                left.horizontal(|ui| {
-                    let measure = ui.button("Measure").clicked();
-                    let fit = ui.button("Frame world").clicked();
-                    if measure || fit {
-                        world.commands.queue(move |world: &mut World| {
-                            world_tools::inspect_world(world, fit);
-                        });
-                    }
-                });
-                if let Some(bounds) = world.world_preview.last_bounds {
-                    let size = bounds.size();
-                    left.label(format!(
-                        "{:.2} × {:.2} × {:.2} units",
-                        size.x, size.y, size.z
-                    ));
-                    if bounds.exceeds(world.world_preview.max_size) {
-                        left.colored_label(
-                            Color32::from_rgb(249, 184, 134),
-                            "Exceeds the max dimension",
-                        );
-                    }
-                } else {
-                    left.label(egui::RichText::new("Measure the loaded 3D meshes").color(MUTED));
-                }
-
-                let right = &mut cols[1];
-                right.horizontal(|ui| {
-                    core_icon(
-                        ui,
-                        "arrow-down",
-                        include_bytes!("../assets/icons/arrow-down.png"),
-                        Color32::from_rgb(109, 223, 188),
-                    );
-                    ui.heading("Gravity preview");
-                    ui.label(world.world_preview.gravity_status());
-                });
-                let testing = world.world_preview.testing();
-                right.add_enabled(
-                    !testing,
-                    egui::Slider::new(&mut world.world_preview.gravity, 0.1..=100.0)
-                        .text("Acceleration"),
-                );
-                right.add_enabled(
-                    !testing,
-                    egui::DragValue::new(&mut world.world_preview.floor)
-                        .speed(0.05)
-                        .range(-5_000.0..=5_000.0)
-                        .prefix("Floor Y "),
-                );
-                right.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            !testing && state.selected.is_some(),
-                            egui::Button::new("Drop selected"),
-                        )
-                        .clicked()
-                        && let Some(entity) = state.selected
-                    {
-                        world.commands.queue(move |world: &mut World| {
-                            if let Err(error) =
-                                world_tools::start_gravity(world, entity, None, None)
-                            {
-                                world.resource_mut::<ViewerState>().log(error);
-                            }
-                        });
-                    }
-                    let restore = ui
-                        .add_enabled(testing, egui::Button::new("Restore"))
-                        .clicked();
-                    let keep = ui
-                        .add_enabled(testing, egui::Button::new("Keep position"))
-                        .clicked();
-                    if restore || keep {
-                        world.commands.queue(move |world: &mut World| {
-                            world_tools::finish_gravity(world, keep);
-                        });
-                    }
-                });
-                right.label(
-                    egui::RichText::new("Raise the selection above the test floor.")
-                        .color(MUTED)
-                        .small(),
-                );
+                ui.heading("World bounds");
             });
+            ui.add(
+                egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
+                    .logarithmic(true)
+                    .text("Max dimension"),
+            );
+            ui.horizontal(|ui| {
+                let measure = ui.button("Measure").clicked();
+                let fit = ui.button("Frame world").clicked();
+                if measure || fit {
+                    world.commands.queue(move |world: &mut World| {
+                        world_tools::inspect_world(world, fit);
+                    });
+                }
+            });
+            if let Some(bounds) = world.world_preview.last_bounds {
+                let size = bounds.size();
+                ui.label(format!(
+                    "{:.2} × {:.2} × {:.2} units",
+                    size.x, size.y, size.z
+                ));
+                if bounds.exceeds(world.world_preview.max_size) {
+                    ui.colored_label(
+                        Color32::from_rgb(249, 184, 134),
+                        "Exceeds the max dimension",
+                    );
+                }
+            } else {
+                ui.label(egui::RichText::new("Measure the loaded 3D meshes").color(MUTED));
+            }
         });
+}
+
+fn draw_gravity_controls(ui: &mut egui::Ui, state: &ViewerState, world: &mut EditorWorld) {
+    ui.set_min_width(254.0);
+    ui.horizontal(|ui| {
+        core_icon(
+            ui,
+            "arrow-down",
+            include_bytes!("../assets/icons/arrow-down.png"),
+            Color32::from_rgb(109, 223, 188),
+        );
+        ui.strong("Gravity preview");
+        ui.label(world.world_preview.gravity_status());
+    });
+    let testing = world.world_preview.testing();
+    ui.add_enabled(
+        !testing,
+        egui::Slider::new(&mut world.world_preview.gravity, 0.1..=100.0).text("Acceleration"),
+    );
+    ui.add_enabled(
+        !testing,
+        egui::DragValue::new(&mut world.world_preview.floor)
+            .speed(0.05)
+            .range(-5_000.0..=5_000.0)
+            .prefix("Floor Y "),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !testing && state.selected.is_some(),
+                egui::Button::new("Drop selected"),
+            )
+            .clicked()
+            && let Some(entity) = state.selected
+        {
+            world.commands.queue(move |world: &mut World| {
+                if let Err(error) = world_tools::start_gravity(world, entity, None, None) {
+                    world.resource_mut::<ViewerState>().log(error);
+                }
+            });
+        }
+        let restore = ui
+            .add_enabled(testing, egui::Button::new("Restore"))
+            .clicked();
+        let keep = ui
+            .add_enabled(testing, egui::Button::new("Keep position"))
+            .clicked();
+        if restore || keep {
+            world.commands.queue(move |world: &mut World| {
+                world_tools::finish_gravity(world, keep);
+            });
+        }
+    });
+    ui.label(
+        egui::RichText::new("Raise the selection above the test floor.")
+            .color(MUTED)
+            .small(),
+    );
 }
 
 fn draw_scene_panel(
@@ -1182,7 +1203,7 @@ fn draw_scene_panel(
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         ui.menu_button("\u{e3d4}  Add Entity", |ui| {
-                            draw_spawn_menu(ui, state, world);
+                            draw_spawn_menu(ui, state, world, None);
                         });
                     });
                     ui.add_space(6.0);
@@ -1214,7 +1235,7 @@ fn draw_scene_panel(
                                 );
                             });
                             for root in roots {
-                                draw_hierarchy_node(ui, root, 0, state, queries);
+                                draw_hierarchy_node(ui, root, 0, state, queries, world);
                             }
                         });
                 }
@@ -1360,7 +1381,12 @@ fn draw_right_panel(
         });
 }
 
-fn draw_spawn_menu(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
+fn draw_spawn_menu(
+    ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    parent: Option<Entity>,
+) {
     for (label, kind) in [
         ("Cube", PrimitiveKind::Cube),
         ("Sphere", PrimitiveKind::Sphere),
@@ -1369,13 +1395,23 @@ fn draw_spawn_menu(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut Edito
         ("Empty", PrimitiveKind::Empty),
     ] {
         if ui.button(label).clicked() {
-            spawn_primitive(
+            let child = spawn_primitive(
                 kind,
                 state,
                 &mut world.commands,
                 &mut world.meshes,
                 &mut world.materials,
             );
+            if let Some(parent) = parent {
+                world.commands.entity(child).insert(ChildOf(parent));
+                world
+                    .commands
+                    .entity(child)
+                    .entry::<Transform>()
+                    .and_modify(|mut transform| {
+                        transform.translation = Vec3::Y * 1.25;
+                    });
+            }
             ui.close();
         }
     }
@@ -1698,16 +1734,6 @@ fn draw_central_viewport(
                 egui::FontId::proportional(12.0),
                 Color32::from_rgb(197, 205, 227),
             );
-            if !state.display_name.is_empty() {
-                painter.text(
-                    rect.right_top() + Vec2::new(-15.0, 14.0),
-                    egui::Align2::RIGHT_TOP,
-                    &state.display_name,
-                    egui::FontId::proportional(12.0),
-                    MUTED,
-                );
-            }
-
             let over_gizmo =
                 state.kind == ContentKind::Model3d && draw_orientation(ui, rect, state);
             if !over_gizmo || state.drag != ViewportDrag::None {
@@ -2230,6 +2256,7 @@ fn draw_hierarchy_node(
     depth: usize,
     state: &mut ViewerState,
     queries: &mut EditorQueries,
+    world: &mut EditorWorld,
 ) {
     if !hierarchy_matches(entity, &state.scene_filter, queries) {
         return;
@@ -2242,8 +2269,21 @@ fn draw_hierarchy_node(
     let context = ui.ctx().clone();
     let id = ui.make_persistent_id(entity);
     let has_children = children.is_some_and(|children| !children.is_empty());
+    let (mesh, sprite, point, sun, spot, camera) =
+        queries.hierarchy_links.get(entity).unwrap_or_default();
+    let attachments = [
+        (mesh, "Mesh"),
+        (sprite, "Image"),
+        (queries.material_handles.contains(entity), "Material"),
+        (point, "Point light"),
+        (sun, "Directional light"),
+        (spot, "Spot light"),
+        (camera, "Camera"),
+        (queries.transforms.contains(entity), "Transform"),
+    ];
+    let can_expand = has_children || attachments.iter().any(|(present, _)| *present);
     let filtering = !state.scene_filter.trim().is_empty();
-    let mut expanded = filtering || context.data(|data| data.get_temp(id).unwrap_or(true));
+    let mut expanded = filtering || context.data(|data| data.get_temp(id).unwrap_or(has_children));
     let selected = state.selected == Some(entity);
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width().max(1.0), 27.0));
     let eye_strip = Rect::from_min_max(row.right_top() - Vec2::new(31.0, 0.0), row.max);
@@ -2264,6 +2304,18 @@ fn draw_hierarchy_node(
     }
     if response.double_clicked() {
         focus_selected(state, &queries.global_transforms);
+    }
+
+    if queries.editor_entities.contains(entity) {
+        response.context_menu(|ui| {
+            ui.menu_button("Add child", |ui| {
+                let previous_selection = state.selected;
+                draw_spawn_menu(ui, state, world, Some(entity));
+                if state.selected != previous_selection {
+                    context.data_mut(|data| data.insert_temp(id, true));
+                }
+            });
+        });
     }
 
     let painter = ui.painter_at(row);
@@ -2288,17 +2340,17 @@ fn draw_hierarchy_node(
         painter.hline(x..=arrow.left(), row.center().y, Stroke::new(1.0, LINE));
     }
 
-    if has_children {
+    if can_expand {
         let control = ui.interact(arrow, id.with("expand"), Sense::click());
-        if control
-            .on_hover_text(if expanded {
-                "Collapse children"
-            } else {
-                "Expand children"
-            })
-            .clicked()
-            && !filtering
-        {
+        let action = if expanded {
+            "Collapse branch"
+        } else {
+            "Expand branch"
+        };
+        control.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, !filtering, action)
+        });
+        if control.on_hover_text(action).clicked() && !filtering {
             expanded = !expanded;
             context.data_mut(|data| data.insert_temp(id, expanded));
         }
@@ -2390,7 +2442,30 @@ fn draw_hierarchy_node(
             .flat_map(|children| children.iter())
             .collect();
         for child in child_ids {
-            draw_hierarchy_node(ui, child, depth + 1, state, queries);
+            draw_hierarchy_node(ui, child, depth + 1, state, queries, world);
+        }
+        if !filtering {
+            for (_, attachment) in attachments.into_iter().filter(|(present, _)| *present) {
+                ui.horizontal(|ui| {
+                    ui.add_space((indent + 18.0).min((row.width() - 75.0).max(0.0)));
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("\u{e466}  {attachment}"))
+                                    .small()
+                                    .color(MUTED),
+                            )
+                            .frame(false)
+                            .truncate(),
+                        )
+                        .clicked()
+                    {
+                        state.selected = Some(entity);
+                        state.show_inspector = true;
+                        state.right_bottom_tab = RightBottomTab::Components;
+                    }
+                });
+            }
         }
     }
 }

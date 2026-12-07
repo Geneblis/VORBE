@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -39,6 +40,37 @@ struct ScenePrimitive {
     kind: PrimitiveKind,
     name: String,
     pose: Pose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<SceneParent>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SceneParent {
+    Source,
+    Primitive(usize),
+}
+
+fn validate_parents(primitives: &[ScenePrimitive], has_source: bool) -> Result<(), String> {
+    for entry in primitives {
+        let mut link = entry.parent;
+        let mut depth = 0;
+        while let Some(parent) = link {
+            link = match parent {
+                SceneParent::Source if has_source => None,
+                SceneParent::Source => return Err("Scene hierarchy has no source root".into()),
+                SceneParent::Primitive(index) if depth < primitives.len() => {
+                    depth += 1;
+                    primitives
+                        .get(index)
+                        .ok_or("Scene hierarchy has an invalid parent")?
+                        .parent
+                }
+                SceneParent::Primitive(_) => return Err("Scene hierarchy contains a cycle".into()),
+            };
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -211,19 +243,47 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
         gravity: world_preview.gravity,
         floor: world_preview.floor,
     };
-    let mut query = world.query::<(Entity, &PrimitiveKind, &Name, &Transform, &Visibility)>();
+    let mut query = world.query::<(
+        Entity,
+        &PrimitiveKind,
+        &Name,
+        &Transform,
+        &Visibility,
+        Option<&ChildOf>,
+    )>();
     let mut entries: Vec<_> = query.iter(world).collect();
     if entries.len() > MAX_PRIMITIVES {
         return Err(format!("Scene has more than {MAX_PRIMITIVES} primitives"));
     }
     entries.sort_by_key(|(entity, ..)| entity.index());
-    for (_, kind, name, transform, visibility) in entries {
+    let indices: HashMap<_, _> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, (entity, ..))| (*entity, index))
+        .collect();
+    let source = world.resource::<ViewerState>().root;
+    for (_, kind, name, transform, visibility, parent) in entries {
+        let parent = parent
+            .map(|link| {
+                let parent = link.parent();
+                if Some(parent) == source {
+                    Ok(SceneParent::Source)
+                } else {
+                    indices
+                        .get(&parent)
+                        .copied()
+                        .map(SceneParent::Primitive)
+                        .ok_or("Only source roots and primitives can be saved as parents")
+                }
+            })
+            .transpose()?;
         let pose = Pose::capture(transform, visibility);
         pose.decode()?;
         file.primitives.push(ScenePrimitive {
             kind: *kind,
             name: name.as_str().into(),
             pose,
+            parent,
         });
     }
     if let Some(source) = &file.source {
@@ -275,6 +335,7 @@ pub fn open_scene(world: &mut World, path: &Path) -> Result<(), String> {
     if file.version != 1 || file.primitives.len() > MAX_PRIMITIVES {
         return Err("Unsupported scene version or primitive count".into());
     }
+    validate_parents(&file.primitives, file.source.is_some())?;
     let asset = file
         .source
         .as_ref()
@@ -308,6 +369,7 @@ pub fn open_scene(world: &mut World, path: &Path) -> Result<(), String> {
                 writer.entity(root).insert((transform, visibility));
             }
         }
+        let mut spawned = Vec::with_capacity(file.primitives.len());
         for (entry, (transform, visibility)) in file.primitives.into_iter().zip(poses) {
             let entity = scene::spawn_primitive(
                 entry.kind,
@@ -319,6 +381,17 @@ pub fn open_scene(world: &mut World, path: &Path) -> Result<(), String> {
             writer
                 .entity(entity)
                 .insert((Name::new(entry.name), transform, visibility));
+            spawned.push((entity, entry.parent));
+        }
+        for &(entity, link) in &spawned {
+            let parent = match link {
+                Some(SceneParent::Source) => state.root,
+                Some(SceneParent::Primitive(index)) => Some(spawned[index].0),
+                None => None,
+            };
+            if let Some(parent) = parent {
+                writer.entity(entity).insert(ChildOf(parent));
+            }
         }
         state.display_name = file.name;
         state.scene_path = Some(path.clone());
@@ -347,4 +420,29 @@ pub fn open_scene(world: &mut World, path: &Path) -> Result<(), String> {
     preview.gravity = file.gravity.clamp(0.1, 100.0);
     preview.floor = file.floor.clamp(-5_000.0, 5_000.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn primitive(parent: Option<SceneParent>) -> ScenePrimitive {
+        ScenePrimitive {
+            kind: PrimitiveKind::Empty,
+            name: "Node".into(),
+            pose: Pose::capture(&Transform::default(), &Visibility::Inherited),
+            parent,
+        }
+    }
+
+    #[test]
+    fn scene_hierarchy_accepts_forward_references_and_rejects_cycles() {
+        let child = primitive(Some(SceneParent::Primitive(1)));
+        assert!(validate_parents(&[child, primitive(Some(SceneParent::Source))], true).is_ok());
+        let child = primitive(Some(SceneParent::Primitive(1)));
+        assert!(
+            validate_parents(&[child, primitive(Some(SceneParent::Primitive(0)))], false).is_err()
+        );
+        assert!(validate_parents(&[primitive(Some(SceneParent::Source))], false).is_err());
+    }
 }

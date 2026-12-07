@@ -338,12 +338,12 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
     let mut despawned = HashSet::new();
     if let Some(root) = state.root.take() {
         if despawned.insert(root) {
-            commands.entity(root).despawn();
+            commands.entity(root).try_despawn();
         }
     }
     for &entity in editor_entities {
         if despawned.insert(entity) {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
     state.source_path = None;
@@ -529,7 +529,7 @@ pub fn delete_selected(
         state.log("No entity selected to delete");
         return;
     };
-    commands.entity(entity).despawn();
+    commands.entity(entity).try_despawn();
     if state.root == Some(entity) {
         state.root = None;
         state.source_path = None;
@@ -594,7 +594,7 @@ pub fn viewport_keyboard_controls(
     mut state: ResMut<ViewerState>,
     mut commands: Commands,
     global_transforms: Query<&GlobalTransform>,
-    editor_entities: Query<Entity, With<EditorEntity>>,
+    editor_entities: Query<Entity, (With<EditorEntity>, Without<ChildOf>)>,
 ) {
     if state.egui_wants_keyboard {
         return;
