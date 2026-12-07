@@ -1,6 +1,6 @@
-# Integração CLI e MCP
+# MCP do VORBE
 
-O binário aceita `--open CAMINHO` para carregar um modelo ou imagem ao iniciar. `--mcp` ativa um servidor MCP stdio na mesma sessão gráfica. Uma configuração de cliente pode usar o executável compilado e passar os dois argumentos.
+O cliente MCP inicia o VORBE em uma sessão gráfica. Use o caminho absoluto do binário. O argumento opcional `--open` abre um GLTF/GLB, imagem ou documento `.vorbe.json`.
 
 ```json
 {
@@ -13,26 +13,41 @@ O binário aceita `--open CAMINHO` para carregar um modelo ou imagem ao iniciar.
 }
 ```
 
-O servidor anuncia a versão de protocolo `2024-11-05`. Implementa `initialize`, `ping`, `tools/list` e `tools/call`. Notificações são consumidas sem resposta. Mensagens desconhecidas recebem erro JSON-RPC. As operações rodam na thread principal do Bevy e usam a cena viva.
+O transporte stdio usa JSON-RPC por linha. Stdout é reservado ao protocolo e os logs do Bevy saem em stderr. O cliente inicia o processo, conclui a inicialização e mantém a conversa. Cada processo atende a uma conexão. A aba **Agents**, ao lado do Console, exibe o nome e a versão declarados pelo cliente, o resultado da última chamada e um botão para copiar a configuração.
 
-| Ferramenta | Argumentos | Resultado |
-| --- | --- | --- |
-| `inspect_scene` | Objeto vazio | Entidades, pais, nomes, transformações locais, visibilidade local, diagnósticos e status |
-| `select_entity` | `entity` como string | Seleção sincronizada com a interface |
-| `set_transform` | `entity` e `translation` com três números | Translação local |
-| `set_visibility` | `entity` e `visible` booleano | Visibilidade local |
-| `set_sun` | `azimuth`, `elevation`, `lux` | Sol da prévia |
+| Ferramenta | Argumentos |
+| --- | --- |
+| `inspect_scene` | `filter`, `offset`, `limit` e `detail` opcionais. Use `entity` para consultar uma entidade pelo ID |
+| `set_transform` | `entity` e pelo menos um de `translation`, `rotation_degrees` em Euler XYZ ou `scale` uniforme ou por eixo |
+| `select_entity` | `entity` para selecionar a entidade no viewport |
+| `set_visibility` | `entity` e `visible`. Exibir volta à visibilidade herdada |
+| `spawn_primitive` | `kind` entre `cube`, `sphere`, `plane`, `point_light` e `empty`. `translation` é opcional |
+| `set_sun` | Atualize qualquer combinação de `azimuth`, `elevation`, `lux`, `color` RGB 0–1, `enabled` e `shadows` |
+| `inspect_world` | `max_size` em unidades do Bevy e `fit` opcionais. Retorna os limites dos meshes e indica se a maior dimensão excede a meta |
+| `gravity_preview` | `action` entre `start`, `status`, `restore` e `keep`. No início, `entity`, `gravity` e `floor` são opcionais |
+| `scene_file` | `action` entre `new`, `open` e `save`, com `name`. Abrir e salvar usam um arquivo `.vorbe.json` na pasta atual do explorador |
 
-Use IDs retornados pela inspeção. O ID inclui geração, portanto um ID antigo pode deixar de existir após descarregar uma cena. As operações de entidade aceitam apenas raízes editoriais e seus descendentes. Câmeras e outras entidades internas ficam fora desse escopo.
+## Consultas enxutas
 
-Valores de translação precisam ser finitos. O azimute aceita −180 a 180 graus, a elevação −90 a 90 graus e a iluminância 0 a 100000 lux. Os argumentos são validados antes da mutação. Ajustes são temporários e aparecem na próxima atualização do viewport.
+`inspect_scene` começa em modo compacto e retorna até 40 itens. Cada item contém somente os campos indicados em `fields`. Envie o valor de `next` como `offset` para consultar a próxima página. Use um filtro de nome quando já souber o que procura. Consulte por `entity` para obter somente a transformação e os diagnósticos relevantes. Se precisar da forma expandida de várias entidades, use `detail: "full"` com uma página pequena.
 
-O processo requer um display para abrir Bevy. Stdin e stdout pertencem ao transporte MCP, portanto mantenha logs e mensagens de diagnóstico em stderr. O cliente encerra o processo ao finalizar a sessão.
+Use IDs como strings. Eles incluem a geração da entidade e valem para a cena viva. A escala é local e absoluta, como no inspetor. Um número é aplicado aos três eixos. Uma lista permite ajustar cada eixo. Os valores devem ser finitos e cada magnitude deve ser de pelo menos 0,0001. O sinal negativo espelha o eixo. Os campos omitidos preservam seus valores. A validação ocorre antes da alteração.
 
-## Identidade e estado da conexão
+Exemplo do objeto `params` de `tools/call`.
 
-A aba Agents, ao lado de Console no painel inferior, exibe o nome de `params.clientInfo.name` após a notificação `notifications/initialized`. O painel Agent connection também exibe `clientInfo.version` e a última chamada de ferramenta concluída. O nome identifica o cliente MCP que iniciou a sessão. Um cliente que opera vários agentes pode apresentar o mesmo nome em todas as sessões.
+```json
+{
+  "name": "set_transform",
+  "arguments": {
+    "entity": "4294967295",
+    "scale": [1.5, 2, 1],
+    "rotation_degrees": [0, 45, 0]
+  }
+}
+```
 
-Ao abrir sem `--mcp`, a aba mostra Offline. Com `--mcp`, ela mostra Waiting, depois Connecting durante a inicialização, e por fim o nome do cliente. Quando a entrada padrão fecha, o nome e a última chamada são limpos e o estado muda para Disconnected. O menu Window reabre a aba quando o painel inferior está recolhido.
+Para testar uma queda, eleve uma entidade com mesh acima do plano e chame `gravity_preview` com `action: "start"`. A gravidade atua em Y e usa os limites dos meshes no primeiro contato. A ação `restore` recupera a posição original e `keep` confirma a posição atual. Confirme ou restaure antes de salvar a cena.
 
-O botão Copy MCP configuration copia um exemplo JSON com o caminho do executável e, quando disponível, o asset aberto. Use a configuração no aplicativo cliente. O cliente inicia o processo e fica com a conversa e o controle da tarefa. O VORBE exibe a conexão e atende às ferramentas na sessão gráfica. O transporte stdio atende um cliente por processo. Para reconectar depois que ele fechar a entrada, inicie outra sessão pelo cliente.
+## Alternativa local
+
+O Console aceita `help`, `world`, `fit`, `drop`, `status`, `restore`, `keep`, `new NOME`, `save NOME` e `open NOME`. Ele usa a mesma lógica das ferramentas do MCP. Na linha de comando do sistema, `vorbe --open CAMINHO` abre um arquivo ao iniciar.
