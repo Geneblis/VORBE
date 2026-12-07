@@ -16,6 +16,13 @@ e tb verifique e aplique melhorias de conteudo (ferramentas adicionais) que tem 
 
 
 
+preciso q no readme tenha uma imagem de como funciona o sistema de sol, iluminação, teste de gravidade (similar ao GECK q pedi), e os demais sistemas, fotos dos sistemas em previews, caso sejam necessarios.
+
+Criar sistemas de poder criar scenes, peak mundos tb, como tamanho maximo, coisas basicas assim.
+
+Analise tambem as imagens por possiveis novas melhorias, e veja tambem o proprio repositorio da https://github.com/renzora/engine e ativamente procure no codigo por melhorias ou direto puxar o mesmo codigo, adaptando ela para as necessidades do VORBE. Suplementar ainda no VORBE q ele sempre busca ser uma opção simples para tarefas que enolvam fazer jogos em RUST com BEVY, pois ele é apenas um visualizador com algumas pequenas ferramentas amais, ok?
+
+
 exemplo que tem no MD do Hotline Marcos que citei:
 
 
