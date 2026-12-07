@@ -2,6 +2,7 @@ mod bridge;
 mod camera;
 mod content_browser;
 mod documents;
+mod folder_colors;
 mod preview;
 mod scene;
 mod ui;

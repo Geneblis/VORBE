@@ -80,6 +80,7 @@ pub enum BottomTab {
     Project,
     Assets,
     Console,
+    Agents,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,7 +136,6 @@ pub struct ViewerState {
     pub show_hierarchy: bool,
     pub show_inspector: bool,
     pub show_content: bool,
-    pub show_agent: bool,
     pub show_animation: bool,
     pub sun_enabled: bool,
     pub sun_illuminance: f32,
@@ -177,7 +177,6 @@ impl Default for ViewerState {
             show_hierarchy: true,
             show_inspector: true,
             show_content: true,
-            show_agent: false,
             show_animation: false,
             sun_enabled: true,
             sun_illuminance: 10_000.0,

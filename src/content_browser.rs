@@ -1,8 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::{
+    folder_colors::{FolderColor, FolderColors},
     scene::{AssetEntry, ViewerState},
     ui::{BG, LINE, MUTED, PANEL_ALT, TEXT, icon_button, paint_text},
 };
@@ -20,19 +24,31 @@ pub struct ContentBrowser {
     filter: String,
     selected: Option<PathBuf>,
     directory: PathBuf,
+    color_directory: PathBuf,
+    colors: FolderColors,
+    new_folder: Option<String>,
+    notice: Option<(String, bool)>,
 }
 
 impl ContentBrowser {
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &ViewerState) -> Option<PathBuf> {
+    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut ViewerState) -> Option<PathBuf> {
         if self.directory != state.project_dir {
             self.directory.clone_from(&state.project_dir);
+            self.color_directory = state
+                .project_dir
+                .canonicalize()
+                .unwrap_or_else(|_| state.project_dir.clone());
+            self.new_folder = None;
+            self.notice = None;
             self.selected = None;
             self.filter.clear();
         }
 
         let mut open = None;
+        let mut created = false;
+        let mut focus_new_folder = false;
         ui.horizontal_top(|ui| {
-            let sidebar_width = 172.0;
+            let sidebar_width = (ui.available_width() * 0.18).clamp(104.0, 172.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(sidebar_width, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
@@ -54,27 +70,40 @@ impl ContentBrowser {
                                 for row in rows {
                                     if row == 0 {
                                         let name = folder_name(&state.project_dir);
-                                        ui.add(
-                                            egui::Button::selectable(
-                                                true,
-                                                format!("\u{e256}  {name}"),
+                                        let color = self.folder_tint(&self.color_directory, &name);
+                                        let response = ui
+                                            .add(
+                                                egui::Button::selectable(
+                                                    true,
+                                                    egui::RichText::new(format!(
+                                                        "\u{e256}  {name}"
+                                                    ))
+                                                    .color(color),
+                                                )
+                                                .truncate()
+                                                .min_size(Vec2::new(sidebar_width, 23.0)),
                                             )
-                                            .truncate()
-                                            .min_size(Vec2::new(sidebar_width, 23.0)),
-                                        )
-                                        .on_hover_text(state.project_dir.display().to_string());
+                                            .on_hover_text(state.project_dir.display().to_string());
+                                        self.folder_menu(
+                                            &response,
+                                            self.color_directory.clone(),
+                                            &state.project_dir,
+                                            &name,
+                                            &mut open,
+                                        );
                                         continue;
                                     }
                                     let entry = &state.scanned_assets[row - 1];
-                                    let style = AssetStyle::for_entry(entry);
+                                    let key = self.color_key(&entry.path);
+                                    let tint = self.folder_tint(&key, &entry.name);
                                     let response = ui
                                         .add(
                                             egui::Button::new(
                                                 egui::RichText::new(format!(
-                                                    "{}  {}",
-                                                    style.icon, entry.name
+                                                    "\u{e24a}  {}",
+                                                    entry.name
                                                 ))
-                                                .color(style.color),
+                                                .color(tint),
                                             )
                                             .frame(false)
                                             .truncate()
@@ -84,6 +113,13 @@ impl ContentBrowser {
                                     if response.clicked() {
                                         open = Some(entry.path.clone());
                                     }
+                                    self.folder_menu(
+                                        &response,
+                                        key,
+                                        &entry.path,
+                                        &entry.name,
+                                        &mut open,
+                                    );
                                 }
                             },
                         );
@@ -102,11 +138,13 @@ impl ContentBrowser {
                         open = parent.map(Path::to_path_buf);
                     }
 
+                    let compact = ui.available_width() < 600.0;
+                    let visible_crumbs = if compact { 1 } else { 3 };
                     let mut crumbs: Vec<_> = state
                         .project_dir
                         .ancestors()
                         .filter(|path| !path.as_os_str().is_empty())
-                        .take(3)
+                        .take(visible_crumbs)
                         .collect();
                     crumbs.reverse();
                     for path in crumbs {
@@ -150,13 +188,46 @@ impl ContentBrowser {
                         {
                             self.layout = Layout::List;
                         }
+                        if !self.filter.is_empty()
+                            && icon_button(ui, "\u{e4f8}", "Clear search", true, false).clicked()
+                        {
+                            self.filter.clear();
+                        }
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .hint_text("\u{e30c}  Search this folder")
-                                .desired_width(158.0),
+                                .desired_width(if compact { 105.0 } else { 152.0 }),
                         );
+                        let new_folder = if compact {
+                            "\u{e258}"
+                        } else {
+                            "\u{e258}  New folder"
+                        };
+                        if ui
+                            .add_enabled(
+                                !state.project_dir.as_os_str().is_empty(),
+                                egui::Button::selectable(self.new_folder.is_some(), new_folder),
+                            )
+                            .on_hover_text("Create a folder here")
+                            .clicked()
+                        {
+                            self.new_folder = Some(String::new());
+                            self.notice = None;
+                            focus_new_folder = true;
+                        }
                     });
                 });
+                if self.new_folder.is_some() {
+                    created = self.draw_new_folder(ui, &state.project_dir, focus_new_folder);
+                }
+                if let Some((text, is_error)) = &self.notice {
+                    let color = if *is_error {
+                        Color32::from_rgb(255, 162, 161)
+                    } else {
+                        MUTED
+                    };
+                    ui.label(egui::RichText::new(text).color(color).small());
+                }
                 ui.separator();
 
                 let filter = self.filter.trim().to_lowercase();
@@ -205,13 +276,30 @@ impl ContentBrowser {
                                         let selected =
                                             self.selected.as_ref().or(state.source_path.as_ref())
                                                 == Some(&entry.path);
+                                        let key =
+                                            entry.is_directory.then(|| self.color_key(&entry.path));
+                                        let style = AssetStyle::for_entry(
+                                            entry,
+                                            key.as_deref()
+                                                .map(|key| self.folder_tint(key, &entry.name)),
+                                        );
                                         let response = draw_entry(
                                             ui,
                                             entry,
+                                            &style,
                                             Vec2::new(cell_width, row_height),
                                             grid,
                                             selected,
                                         );
+                                        if let Some(key) = key {
+                                            self.folder_menu(
+                                                &response,
+                                                key,
+                                                &entry.path,
+                                                &entry.name,
+                                                &mut open,
+                                            );
+                                        }
                                         if response.clicked() {
                                             self.selected = Some(entry.path.clone());
                                         }
@@ -230,8 +318,144 @@ impl ContentBrowser {
                     );
             });
         });
+        if created {
+            state.refresh_project_assets();
+        }
         open
     }
+
+    fn color_key(&self, path: &Path) -> PathBuf {
+        self.color_directory
+            .join(path.file_name().unwrap_or(path.as_os_str()))
+    }
+
+    fn folder_tint(&self, key: &Path, name: &str) -> Color32 {
+        self.colors
+            .custom(key)
+            .unwrap_or_else(|| FolderColor::automatic(name))
+            .tint()
+    }
+
+    fn folder_menu(
+        &mut self,
+        response: &egui::Response,
+        key: PathBuf,
+        path: &Path,
+        name: &str,
+        open: &mut Option<PathBuf>,
+    ) {
+        response.context_menu(|ui| {
+            if ui.button("Open folder").clicked() {
+                *open = Some(path.to_path_buf());
+                ui.close();
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(key.display().to_string());
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Folder color", |ui| {
+                let custom = self.colors.custom(&key);
+                let automatic = FolderColor::automatic(name);
+                if ui
+                    .selectable_label(
+                        custom.is_none(),
+                        egui::RichText::new(format!("\u{e18a}  Automatic ({})", automatic.label()))
+                            .color(automatic.tint()),
+                    )
+                    .clicked()
+                {
+                    self.set_folder_color(
+                        &key,
+                        None,
+                        format!("Restored automatic color for {name}"),
+                    );
+                    ui.close();
+                }
+                for color in FolderColor::ALL {
+                    if ui
+                        .selectable_label(
+                            custom == Some(color),
+                            egui::RichText::new(format!("\u{e18a}  {}", color.label()))
+                                .color(color.tint()),
+                        )
+                        .clicked()
+                    {
+                        self.set_folder_color(
+                            &key,
+                            Some(color),
+                            format!("Saved {} color for {name}", color.label()),
+                        );
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
+    fn set_folder_color(&mut self, key: &Path, color: Option<FolderColor>, message: String) {
+        self.notice = Some(match self.colors.set(key, color) {
+            Ok(()) => (message, false),
+            Err(error) => (format!("Could not save folder color: {error}"), true),
+        });
+    }
+
+    fn draw_new_folder(&mut self, ui: &mut egui::Ui, directory: &Path, focus: bool) -> bool {
+        let Some(name) = self.new_folder.as_mut() else {
+            return false;
+        };
+        let mut create = false;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            ui.label("New folder");
+            let input = ui.add(
+                egui::TextEdit::singleline(name)
+                    .id(egui::Id::new("new_folder_name"))
+                    .hint_text("Folder name")
+                    .desired_width(180.0),
+            );
+            if focus {
+                input.request_focus();
+            }
+            let valid = valid_folder_name(name.trim());
+            create = ui
+                .add_enabled(valid, egui::Button::new("Create folder"))
+                .clicked()
+                || valid
+                    && input.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            cancel = ui.button("Cancel").clicked()
+                || ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if !valid && !name.trim().is_empty() {
+                ui.label(egui::RichText::new("Enter one folder name").color(MUTED));
+            }
+        });
+        if cancel {
+            self.new_folder = None;
+            self.notice = None;
+        } else if create {
+            let name = name.trim();
+            match fs::create_dir(directory.join(name)) {
+                Ok(()) => {
+                    self.notice = Some((format!("Created folder {name}"), false));
+                    self.new_folder = None;
+                    return true;
+                }
+                Err(error) => {
+                    self.notice = Some((format!("Could not create folder: {error}"), true))
+                }
+            }
+        }
+        false
+    }
+}
+
+fn valid_folder_name(name: &str) -> bool {
+    !name.contains(['/', '\\'])
+        && matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
 }
 
 fn folder_name(path: &Path) -> String {
@@ -248,22 +472,15 @@ struct AssetStyle {
 }
 
 impl AssetStyle {
-    fn for_entry(entry: &AssetEntry) -> Self {
-        let (icon, color, label) = if entry.is_directory {
-            let color = match entry.name.to_ascii_lowercase().as_str() {
-                "assets" => (255, 210, 100),
-                "scenes" => (100, 180, 255),
-                "scripts" => (130, 230, 180),
-                "materials" => (255, 130, 200),
-                "textures" | "images" => (150, 230, 130),
-                "models" | "meshes" => (255, 170, 100),
-                "animations" | "anims" => (90, 215, 205),
-                "src" => (255, 130, 80),
-                "shaders" => (180, 130, 255),
-                _ => (220, 186, 118),
+    fn for_entry(entry: &AssetEntry, folder_tint: Option<Color32>) -> Self {
+        if let Some(color) = folder_tint {
+            return Self {
+                icon: "\u{e24a}",
+                color,
+                label: "Folder",
             };
-            ("\u{e24a}", color, "Folder")
-        } else {
+        }
+        let (icon, color, label) = {
             let extension = entry
                 .path
                 .extension()
@@ -304,6 +521,7 @@ impl AssetStyle {
 fn draw_entry(
     ui: &mut egui::Ui,
     entry: &AssetEntry,
+    style: &AssetStyle,
     size: Vec2,
     grid: bool,
     selected: bool,
@@ -318,9 +536,8 @@ fn draw_entry(
             &entry.name,
         )
     });
-    let style = AssetStyle::for_entry(entry);
     let painter = ui.painter_at(rect);
-    if selected || response.hovered() || grid {
+    if selected || response.hovered() || response.has_focus() || grid {
         let (fill, stroke) = if selected {
             (
                 Color32::from_rgb(44, 49, 81),
@@ -335,7 +552,11 @@ fn draw_entry(
             rect,
             6.0,
             fill,
-            Stroke::new(1.0, stroke),
+            if response.has_focus() {
+                Stroke::new(2.0, TEXT)
+            } else {
+                Stroke::new(1.0, stroke)
+            },
             StrokeKind::Inside,
         );
     }

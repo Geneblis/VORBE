@@ -1,6 +1,6 @@
 # Interface
 
-A barra superior mantém o gradiente azul e roxo do VORBE. A primeira linha reúne os menus. Na segunda, os controles de painéis ficam à esquerda, e a conexão MCP e a reprodução ficam à direita. O grupo de reprodução tem botões separados para iniciar, pausar, parar e reiniciar o clipe. O ícone de filme abre os controles de clipe e o ícone de órbita alterna a rotação automática da câmera.
+A barra superior mantém o gradiente azul e roxo do VORBE. A primeira linha reúne os menus. Na segunda, os controles de painéis ficam à esquerda, e a reprodução fica à direita. O grupo de reprodução tem botões separados para iniciar, pausar, parar e reiniciar o clipe. O ícone de filme abre os controles de clipe e o ícone de órbita alterna a rotação automática da câmera.
 
 A hierarquia à esquerda exibe as raízes e os descendentes da cena. A coluna de olhos permanece alinhada à direita em todos os níveis. O olho aberto indica visibilidade, o olho riscado rosa indica ocultação local e o olho riscado âmbar indica ocultação herdada. O inspector permite escolher entre Inherit, Visible e Hidden.
 
@@ -16,4 +16,16 @@ Arraste a borda interna da hierarquia ou do inspector para alterar a largura. Ar
 
 O inspector usa três ícones Phosphor do conjunto usado pelo Renzora. Components está em azul, Resources em verde e Systems em roxo. A aba ativa tem fundo e linha inferior na cor da categoria.
 
-O botão junto aos controles de reprodução mostra a conexão MCP. Abra-o para ver o nome e a versão fornecidos pelo cliente, a última chamada de ferramenta e seu resultado. [Conexão MCP](../mcp.md)
+## Pastas e cores
+
+O ícone de pasta com sinal de adição abre a criação de pasta no diretório atual. Digite um nome e confirme com Enter ou Create folder. Escape ou Cancel fecha o formulário.
+
+Em qualquer visualização, clique com o botão direito na pasta para abrir, copiar o caminho ou escolher a cor em Folder color. Automatic usa uma cor pelo nome da pasta, ignorando diferenças de maiúsculas em nomes como Assets, Scenes, Scripts, Materials, Textures e Shaders. Pastas comuns usam cinza.
+
+As escolhas manuais são guardadas por caminho em `vorbe/folder-colors.json` no diretório de configuração do usuário. No Linux é `$XDG_CONFIG_HOME` ou `~/.config`. No Windows é `%LOCALAPPDATA%`, com `%APPDATA%` como alternativa. No macOS é `~/Library/Application Support`. Renomear ou mover uma pasta muda o caminho associado à cor.
+
+## Conexão do agente
+
+A aba Agents fica ao lado de Console e mostra o cliente MCP ou o estado da conexão no próprio rótulo. Abra a aba para consultar a versão, a última chamada concluída e seu resultado. Configurações copiadas recebem confirmação no painel. [Conexão MCP](../mcp.md)
+
+O estado da conexão combina texto e ícone. As cores de pasta acompanham nomes, tipos e opções textuais. A busca oferece um botão para limpar, a seleção por teclado tem um contorno distinto e a criação de pasta mostra êxito ou erro junto ao formulário. [Heurísticas de usabilidade](https://www.nngroup.com/articles/ten-usability-heuristics/) · [WCAG 2.2: Uso da cor](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)
