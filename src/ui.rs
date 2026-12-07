@@ -169,15 +169,6 @@ pub fn editor_ui(
     if state.show_animation {
         draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
     }
-    if state.show_agent {
-        let state = &mut *state;
-        draw_agent_window(
-            ctx,
-            &mut state.show_agent,
-            &world.agent,
-            state.source_path.as_deref(),
-        );
-    }
     draw_help_window(ctx, &mut state);
 
     Ok(())
@@ -493,7 +484,11 @@ fn draw_top_bar(
                         ui.checkbox(&mut state.show_hierarchy, "Hierarchy");
                         ui.checkbox(&mut state.show_inspector, "Inspector");
                         ui.checkbox(&mut state.show_content, "Content browser");
-                        ui.checkbox(&mut state.show_agent, "Agent connection");
+                        if ui.button("Agent connection").clicked() {
+                            state.show_content = true;
+                            state.bottom_tab = BottomTab::Agents;
+                            ui.close();
+                        }
                     });
                 });
 
@@ -517,19 +512,6 @@ fn draw_top_bar(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
                         draw_transport(ui, state, &mut world.preview);
-                        ui.separator();
-                        let (glyph, color) = agent_appearance(world.agent.connection);
-                        let label = world.agent.label();
-                        let short_label: String = label.chars().take(24).collect();
-                        let short_label = if short_label.len() < label.len() {
-                            format!("{short_label}…")
-                        } else {
-                            short_label
-                        };
-                        if ui.add(egui::Button::new(egui::RichText::new(format!("{glyph}  {short_label}")).color(color)).selected(state.show_agent).min_size(Vec2::new(0.0, 26.0)))
-                            .on_hover_text("Open MCP connection details").clicked() {
-                            state.show_agent = !state.show_agent;
-                        }
                     });
                 });
             });
@@ -610,59 +592,70 @@ fn agent_appearance(connection: Connection) -> (&'static str, Color32) {
     }
 }
 
-fn draw_agent_window(
-    ctx: &egui::Context,
-    open: &mut bool,
+fn draw_agent_panel(
+    ui: &mut egui::Ui,
     session: &AgentSession,
     source_path: Option<&std::path::Path>,
 ) {
-    egui::Window::new("Agent connection")
-        .open(open)
-        .anchor(egui::Align2::RIGHT_TOP, [-18.0, 84.0])
-        .default_width(335.0)
-        .show(ctx, |ui| {
-            let (glyph, color) = agent_appearance(session.connection);
-            ui.label(
-                egui::RichText::new(format!("{glyph}  {}", session.label()))
-                    .size(16.0)
-                    .strong()
-                    .color(color),
-            );
-            if session.connection == Connection::Connected {
-                if !session.client_version.is_empty() {
-                    ui.label(format!("Client version {}", session.client_version));
+    egui::ScrollArea::vertical().id_salt("agent_connection").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading("Agent connection");
+            let now = ui.input(|input| input.time);
+            let copied_id = egui::Id::new("agent_config_copied_at");
+            let copied = ui.data(|data| data.get_temp::<f64>(copied_id))
+                .is_some_and(|at| now - at < 2.0);
+            if let Ok(executable) = std::env::current_exe()
+                && ui.button(if copied { "Configuration copied" } else { "Copy MCP configuration" }).clicked()
+            {
+                let mut args = vec!["--mcp".to_owned()];
+                if let Some(path) = source_path.and_then(|path| path.canonicalize().ok()) {
+                    args.push("--open".to_owned());
+                    args.push(path.to_string_lossy().into_owned());
                 }
-                ui.label("MCP over standard input/output");
-                if let Some((tool, success)) = &session.last_tool {
-                    ui.separator();
-                    ui.label("Last tool call");
-                    ui.monospace(tool);
-                    ui.label(if *success {
-                        "Succeeded"
-                    } else {
-                        "Returned an error"
-                    });
-                }
-            } else {
-                ui.label("Configure your MCP client to launch VORBE with --mcp.");
-            }
-            ui.separator();
-            if let Ok(executable) = std::env::current_exe() {
-                if ui.button("Copy MCP client configuration").clicked() {
-                    let mut args = vec!["--mcp".to_owned()];
-                    if let Some(path) = source_path.and_then(|path| path.canonicalize().ok()) {
-                        args.push("--open".to_owned());
-                        args.push(path.to_string_lossy().into_owned());
+                let config = serde_json::json!({
+                    "mcpServers": {
+                        "vorbe": {"command": executable.to_string_lossy(), "args": args}
                     }
-                    let config = serde_json::json!({
-                        "mcpServers": {
-                            "vorbe": {"command": executable.to_string_lossy(), "args": args}
-                        }
-                    });
-                    ctx.copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
-                }
+                });
+                ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+                ui.data_mut(|data| data.insert_temp(copied_id, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             }
         });
+        ui.separator();
+
+        let (glyph, color) = agent_appearance(session.connection);
+        ui.label(egui::RichText::new(format!("{glyph}  {}", session.label())).strong().color(color));
+        match session.connection {
+            Connection::Connected => {
+                let version = if session.client_version.is_empty() { "Unspecified" } else { &session.client_version };
+                egui::Grid::new("agent_details").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                    ui.label("Status");
+                    ui.label("Connected");
+                    ui.end_row();
+                    ui.label("Client version");
+                    ui.label(version);
+                    ui.end_row();
+                    ui.label("Transport");
+                    ui.label("MCP via standard input/output");
+                    ui.end_row();
+                    ui.label("Last tool");
+                    if let Some((tool, success)) = &session.last_tool {
+                        ui.label(format!("{tool} · {}", if *success { "Succeeded" } else { "Returned an error" }));
+                    } else {
+                        ui.label("No tool calls yet");
+                    }
+                    ui.end_row();
+                });
+            }
+            Connection::Initializing | Connection::Waiting => {
+                ui.label("Waiting for the MCP handshake on standard input/output.");
+            }
+            Connection::Disabled | Connection::Disconnected => {
+                ui.label("Launch VORBE from an MCP client with --mcp to connect. The client keeps the conversation.");
+            }
+        }
+    });
 }
 
 fn draw_status_bar(viewport_ui: &mut egui::Ui, state: &ViewerState, world: &EditorWorld) {
@@ -733,6 +726,37 @@ fn draw_bottom_panel(
                     .clicked()
                 {
                     state.bottom_tab = BottomTab::Console;
+                }
+                let (glyph, color) = agent_appearance(world.agent.connection);
+                let agent_label = world.agent.label();
+                let label = match world.agent.connection {
+                    Connection::Disabled => "Agents · Offline".to_owned(),
+                    Connection::Waiting => "Agents · Waiting".to_owned(),
+                    Connection::Initializing => "Agents · Connecting".to_owned(),
+                    Connection::Disconnected => "Agents · Disconnected".to_owned(),
+                    Connection::Connected => {
+                        let mut short: String = agent_label.chars().take(20).collect();
+                        if short.len() < agent_label.len() {
+                            short.push('…');
+                        }
+                        format!("Agents · {short}")
+                    }
+                };
+                if ui
+                    .add(
+                        egui::Button::selectable(
+                            state.bottom_tab == BottomTab::Agents,
+                            egui::RichText::new(format!("{glyph}  {label}")).color(color),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(format!("Agent connection · {agent_label}"))
+                    .clicked()
+                {
+                    state.bottom_tab = BottomTab::Agents;
+                }
+                if state.bottom_tab != BottomTab::Project {
+                    return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Open asset…").clicked() {
@@ -808,6 +832,9 @@ fn draw_bottom_panel(
                                 }
                             });
                         });
+                }
+                BottomTab::Agents => {
+                    draw_agent_panel(ui, &world.agent, state.source_path.as_deref())
                 }
                 BottomTab::Console => {
                     ui.horizontal(|ui| {
