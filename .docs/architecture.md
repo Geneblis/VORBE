@@ -1,6 +1,6 @@
 # Arquitetura
 
-O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. O viewport renderiza a cena e a interface controla os componentes da mesma World.
+O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. A câmera renderiza dentro do painel central. O retângulo acompanha o redimensionamento dos painéis, e a seleção converte as coordenadas do ponteiro para o espaço da câmera. A interface controla os componentes da mesma World.
 
 | Arquivo | Responsabilidade |
 | --- | --- |
@@ -9,6 +9,7 @@ O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. O viewport rend
 | `src/scene.rs` | Estado do editor, assets, seleção, entidades, transformações e gizmos |
 | `src/ui.rs` | Painéis, hierarquia recursiva, inspector, materiais, controles de animação e tema |
 | `src/preview.rs` | Sol da prévia, alcance da câmera e reprodução de animações GLTF |
+| `src/content_browser.rs` | Pasta atual, busca e visualizações virtualizadas em grade e lista |
 | `src/documents.rs` | Abertura de arquivos no editor externo e acompanhamento dos processos |
 | `src/bridge.rs` | Servidor MCP stdio, inspeção e operações sobre entidades da cena |
 

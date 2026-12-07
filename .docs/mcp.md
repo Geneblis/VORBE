@@ -28,3 +28,11 @@ Use IDs retornados pela inspeção. O ID inclui geração, portanto um ID antigo
 Valores de translação precisam ser finitos. O azimute aceita −180 a 180 graus, a elevação −90 a 90 graus e a iluminância 0 a 100000 lux. Os argumentos são validados antes da mutação. Ajustes são temporários e aparecem na próxima atualização do viewport.
 
 O processo requer um display para abrir Bevy. Stdin e stdout pertencem ao transporte MCP, portanto mantenha logs e mensagens de diagnóstico em stderr. O cliente encerra o processo ao finalizar a sessão.
+
+## Identidade e estado da conexão
+
+O botão na barra exibe o nome de `params.clientInfo.name` após a notificação `notifications/initialized`. A janela Agent connection também exibe `clientInfo.version` e a última chamada de ferramenta concluída. O nome identifica o cliente MCP que iniciou a sessão. Um cliente que opera vários agentes pode apresentar o mesmo nome em todas as sessões.
+
+Ao abrir sem `--mcp`, o botão mostra Agent offline. Com `--mcp`, ele mostra Waiting for agent, depois Connecting agent durante a inicialização, e por fim o nome do cliente. Quando a entrada padrão fecha, o nome e a última chamada são limpos e o estado muda para Agent disconnected.
+
+O botão Copy MCP client configuration copia um exemplo JSON com o caminho do executável e, quando disponível, o asset aberto. Use a configuração no aplicativo cliente. O cliente inicia o processo e fica com a conversa e o controle da tarefa. O VORBE exibe a conexão e atende às ferramentas na sessão gráfica. O transporte stdio atende um cliente por processo. Para reconectar depois que ele fechar a entrada, inicie outra sessão pelo cliente.
