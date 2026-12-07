@@ -25,7 +25,7 @@ O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para insp
 | Área | O que dá para fazer |
 | --- | --- |
 | Viewport | Abrir GLTF/GLB e imagens. Selecionar, mover, girar e escalar entidades. Reproduzir clipes GLTF e ajustar a luz solar da prévia |
-| Hierarquia e inspetor | Filtrar nós, conferir a visibilidade herdada, inspecionar transformações e ajustar materiais StandardMaterial |
+| Hierarquia e inspetor | Expandir entidades filhas e componentes vinculados, criar filhos pelo menu de contexto, conferir a visibilidade herdada e inspecionar transformações e materiais |
 | Content | Navegar por pastas, alternar grade e lista, buscar arquivos, criar pastas e personalizar suas cores. O duplo clique abre modelos e imagens no viewport e encaminha os demais ao editor externo |
 | Agents | Conferir o cliente conectado, sua versão e o resultado da última ferramenta MCP na aba ao lado do Console |
 | Mundo e iluminação | Medir as dimensões dos meshes, enquadrar o mundo, configurar luz solar e ambiente e testar uma queda sobre um plano |
@@ -56,7 +56,7 @@ A opção **Save scene** grava as primitivas, o asset de origem, as poses das ra
 - Abra a pasta do projeto em **Folder…**. Use as setas do caminho para subir, a busca para filtrar e o ícone de pasta com sinal de adição para criar uma pasta.
 - Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
 - Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
-- Abra **Lighting** para ajustar o sol, as sombras e a luz ambiente. Use **World** para medir e testar a queda. **Import** mantém o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
+- Abra **Lighting** para ajustar o sol, as sombras e a luz ambiente. Use **World** para medir a cena. O menu **Gravity**, na barra superior, abre o teste de queda. **Import** mantém o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
 
 ## Conexão MCP
 
@@ -74,9 +74,9 @@ Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade 
 
 ![Painel Lighting ajustando o sol e as sombras no viewport](assets/previews/lighting.jpg)
 
-**Gravidade e tamanho do mundo.** Meça o volume dos meshes ou ajuste a dimensão máxima de referência. Eleve a entidade e use **Drop selected** para ver a queda até o plano de teste. **Restore** recupera a posição inicial e **Keep position** mantém o resultado. O teste usa um plano horizontal e as caixas dos meshes.
+**Gravidade e tamanho do mundo.** Meça o volume dos meshes ou ajuste a dimensão máxima de referência. Eleve a entidade e abra **Gravity** na barra superior. Use **Drop selected** para ver a queda até o plano de teste. **Restore** recupera a posição inicial e **Keep position** mantém o resultado. O teste usa um plano horizontal e as caixas dos meshes.
 
-![Painel World com dimensões da cena e teste de queda concluído](assets/previews/gravity.jpg)
+![Menu Gravity na barra superior e medidas da cena no painel World](assets/previews/gravity.jpg)
 
 ## Tecnologias
 
