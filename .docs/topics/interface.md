@@ -8,7 +8,7 @@ O explorador Content tem um painel lateral de pastas e um caminho clicável. Os 
 
 Duplo clique abre modelos e imagens suportados no viewport e outros arquivos no editor externo. Configure `VORBE_EDITOR` com o caminho do executável desejado. Sem essa variável, o aplicativo usa a associação de arquivos do sistema.
 
-A aba Import reúne navegação, iluminação solar e alcance da câmera. O inspector à direita permite ajustar transformação e parâmetros de StandardMaterial.
+A aba Import reúne navegação e alcance da câmera. A aba Lighting controla o sol e o ambiente. O inspector à direita permite ajustar transformação e parâmetros de StandardMaterial.
 
 ## Painéis redimensionáveis
 
@@ -29,3 +29,12 @@ As escolhas manuais são guardadas por caminho em `vorbe/folder-colors.json` no 
 A aba Agents fica ao lado de Console e mostra o cliente MCP ou o estado da conexão no próprio rótulo. Abra a aba para consultar a versão, a última chamada concluída e seu resultado. Configurações copiadas recebem confirmação no painel. [Conexão MCP](../mcp.md)
 
 O estado da conexão combina texto e ícone. As cores de pasta acompanham nomes, tipos e opções textuais. A busca oferece um botão para limpar, a seleção por teclado tem um contorno distinto e a criação de pasta mostra êxito ou erro junto ao formulário. [Heurísticas de usabilidade](https://www.nngroup.com/articles/ten-usability-heuristics/) · [WCAG 2.2: Uso da cor](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)
+
+
+## Prévias de cena
+
+No menu File, use New scene, Save scene e Open scene or asset. O documento .vorbe.json contém primitivas, pose do asset de origem, iluminação e configurações de mundo. A seção World mede o tamanho ocupado pelos meshes. Max dimension é uma referência usada no aviso do painel. Frame world ajusta o alvo e a distância da câmera de acordo com a medida.
+
+Use X, Y e Z no gizmo para alternar as vistas Right, Top e Front. Perspective recupera a orientação inicial.
+
+Em Gravity preview, escolha um objeto acima do plano, configure Floor Y e use Drop selected. O teste termina quando a caixa do mesh toca o plano. Restore volta à posição inicial e Keep position guarda a posição atual. As demais entidades permanecem no lugar. O Console fornece as mesmas operações básicas por texto. [Guia MCP](../mcp.md)

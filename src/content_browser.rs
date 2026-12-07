@@ -8,6 +8,7 @@ use bevy_egui::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Stroke
 use crate::{
     folder_colors::{FolderColor, FolderColors},
     scene::{AssetEntry, ViewerState},
+    thumbnails::Thumbnails,
     ui::{BG, LINE, MUTED, PANEL_ALT, TEXT, icon_button, paint_text},
 };
 
@@ -28,6 +29,7 @@ pub struct ContentBrowser {
     colors: FolderColors,
     new_folder: Option<String>,
     notice: Option<(String, bool)>,
+    thumbnails: Option<Thumbnails>,
 }
 
 impl ContentBrowser {
@@ -44,6 +46,11 @@ impl ContentBrowser {
             self.filter.clear();
         }
 
+        if self.layout == Layout::Grid || self.thumbnails.is_some() {
+            self.thumbnails
+                .get_or_insert_with(|| Thumbnails::new(ui.ctx().clone()))
+                .start_frame(ui.ctx());
+        }
         let mut open = None;
         let mut created = false;
         let mut focus_new_folder = false;
@@ -283,6 +290,17 @@ impl ContentBrowser {
                                             key.as_deref()
                                                 .map(|key| self.folder_tint(key, &entry.name)),
                                         );
+                                        let thumbnail = if grid
+                                            && matches!(
+                                                crate::scene::classify_asset_path(&entry.path),
+                                                Some(crate::scene::ContentKind::Image2d)
+                                            ) {
+                                            self.thumbnails
+                                                .as_mut()
+                                                .and_then(|cache| cache.get(&entry.path))
+                                        } else {
+                                            None
+                                        };
                                         let response = draw_entry(
                                             ui,
                                             entry,
@@ -290,6 +308,7 @@ impl ContentBrowser {
                                             Vec2::new(cell_width, row_height),
                                             grid,
                                             selected,
+                                            thumbnail,
                                         );
                                         if let Some(key) = key {
                                             self.folder_menu(
@@ -488,6 +507,9 @@ impl AssetStyle {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             match extension.as_str() {
+                "json" if crate::scene_store::is_scene(&entry.path) => {
+                    ("\u{e8c2}", (115, 191, 242), "VORBE scene")
+                }
                 "glb" | "gltf" | "fbx" | "obj" | "rvg" => ("\u{e1da}", (255, 170, 100), "Model"),
                 "png" | "jpg" | "jpeg" | "webp" | "svg" | "dds" | "ktx2" | "hdr" => {
                     ("\u{e2ca}", (150, 210, 120), "Texture")
@@ -525,6 +547,7 @@ fn draw_entry(
     size: Vec2,
     grid: bool,
     selected: bool,
+    thumbnail: Option<(egui::TextureId, [usize; 2])>,
 ) -> egui::Response {
     let (_, rect) = ui.allocate_space(size);
     let response = ui.interact(rect, ui.make_persistent_id(&entry.path), Sense::click());
@@ -567,13 +590,24 @@ fn draw_entry(
             rect.right_top() + Vec2::new(-5.0, 49.0),
         );
         painter.rect_filled(preview, 4.0, BG);
-        painter.text(
-            preview.center(),
-            Align2::CENTER_CENTER,
-            style.icon,
-            FontId::proportional(29.0),
-            style.color,
-        );
+        if let Some((texture, size)) = thumbnail {
+            let original = Vec2::new(size[0] as f32, size[1] as f32);
+            let scale = (preview.width() / original.x).min(preview.height() / original.y);
+            painter.image(
+                texture,
+                Rect::from_center_size(preview.center(), original * scale),
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            painter.text(
+                preview.center(),
+                Align2::CENTER_CENTER,
+                style.icon,
+                FontId::proportional(29.0),
+                style.color,
+            );
+        }
         paint_text(
             &painter,
             rect.center_top() + Vec2::new(0.0, 54.0),

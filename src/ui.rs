@@ -16,6 +16,8 @@ use crate::{
         RightTopTab, ViewerState, ViewportDrag, apply_tool_drag, clear_scene, delete_selected,
         focus_selected, load_asset, matches_filter, pick_asset, pick_folder, spawn_primitive,
     },
+    scene_store,
+    world_tools::{self, WorldPreview},
 };
 
 pub(crate) const BG: Color32 = Color32::from_rgb(19, 21, 30);
@@ -41,6 +43,7 @@ pub struct EditorWorld<'w, 's> {
     documents: ResMut<'w, crate::documents::Documents>,
     preview: ResMut<'w, crate::preview::AnimationPreview>,
     view_settings: ResMut<'w, crate::preview::ViewSettings>,
+    world_preview: ResMut<'w, WorldPreview>,
     app_exit: MessageWriter<'w, AppExit>,
 }
 
@@ -169,6 +172,7 @@ pub fn editor_ui(
     if state.show_animation {
         draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
     }
+    state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
     draw_help_window(ctx, &mut state);
 
     Ok(())
@@ -360,13 +364,29 @@ fn draw_top_bar(
                     ui.add_space(18.0);
 
                     ui.menu_button("File", |ui| {
-                        if ui.button("Open 2D / 3D asset…").clicked() {
+                        if ui.button("New scene").clicked() {
+                            world.commands.queue(|world: &mut World| scene_store::new_scene(world, "Untitled scene"));
+                            ui.close();
+                        }
+                        if ui.button("Open scene or asset…").clicked() {
                             if let Some(path) = pick_asset() {
-                                let ids = collect_editor_ids(queries);
-                                load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+                                open_project_item(path, state, world, queries);
                             }
                             ui.close();
                         }
+                        if ui.button("Save scene").clicked() {
+                            if let Some(path) = state.scene_path.clone().or_else(pick_scene_destination) {
+                                queue_scene_save(&mut world.commands, path);
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Save scene as…").clicked() {
+                            if let Some(path) = pick_scene_destination() {
+                                queue_scene_save(&mut world.commands, path);
+                            }
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui
                             .add_enabled(state.source_path.is_some(), egui::Button::new("Reload asset"))
                             .clicked()
@@ -706,26 +726,19 @@ fn draw_bottom_panel(
         .show(viewport_ui, |ui| {
             ui.set_min_height(ui.available_height());
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(state.bottom_tab == BottomTab::Project, "\u{e24a} Content")
-                    .clicked()
-                {
-                    state.bottom_tab = BottomTab::Project;
-                }
-                if ui
-                    .selectable_label(
-                        state.bottom_tab == BottomTab::Assets,
-                        "\u{e466} Scene assets",
-                    )
-                    .clicked()
-                {
-                    state.bottom_tab = BottomTab::Assets;
-                }
-                if ui
-                    .selectable_label(state.bottom_tab == BottomTab::Console, "\u{eae8} Console")
-                    .clicked()
-                {
-                    state.bottom_tab = BottomTab::Console;
+                for (tab, label) in [
+                    (BottomTab::Project, "\u{e24a} Content"),
+                    (BottomTab::Assets, "\u{e466} Scene assets"),
+                    (BottomTab::Lighting, "\u{e472} Lighting"),
+                    (BottomTab::World, "World"),
+                    (BottomTab::Console, "\u{eae8} Console"),
+                ] {
+                    if ui
+                        .selectable_label(state.bottom_tab == tab, label)
+                        .clicked()
+                    {
+                        state.bottom_tab = tab;
+                    }
                 }
                 let (glyph, color) = agent_appearance(world.agent.connection);
                 let agent_label = world.agent.label();
@@ -761,8 +774,7 @@ fn draw_bottom_panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Open asset…").clicked() {
                         if let Some(path) = pick_asset() {
-                            let ids = collect_editor_ids(queries);
-                            load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+                            open_project_item(path, state, world, queries);
                         }
                     }
                     if ui.button("Refresh").clicked() {
@@ -786,18 +798,13 @@ fn draw_bottom_panel(
                         if path.is_dir() {
                             state.project_dir = path;
                             state.refresh_project_assets();
-                        } else if matches!(
-                            crate::scene::classify_asset_path(&path),
-                            Some(ContentKind::Model3d | ContentKind::Image2d)
-                        ) {
-                            let ids = collect_editor_ids(queries);
-                            load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
-                        } else if let Err(error) = world.documents.open(path) {
-                            state.log(format!("Cannot open external editor: {error}"));
+                        } else {
+                            open_project_item(path, state, world, queries);
                         }
                     }
                 }
-
+                BottomTab::Lighting => draw_lighting_panel(ui, state, world),
+                BottomTab::World => draw_world_panel(ui, state, world),
                 BottomTab::Assets => {
                     egui::ScrollArea::horizontal()
                         .id_salt("active_assets_scroll")
@@ -847,6 +854,28 @@ fn draw_bottom_panel(
                                 .small(),
                         );
                     });
+                    ui.horizontal(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut state.console_command)
+                                .hint_text("Local commands · type help")
+                                .desired_width(300.0),
+                        );
+                        let submitted = input.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if (submitted || ui.button("Run").clicked())
+                            && !state.console_command.trim().is_empty()
+                        {
+                            let command = std::mem::take(&mut state.console_command);
+                            state.log(format!("> {command}"));
+                            world.commands.queue(move |world: &mut World| {
+                                let output = run_local_command(world, &command);
+                                world.resource_mut::<ViewerState>().log(output);
+                            });
+                            if submitted {
+                                input.request_focus();
+                            }
+                        }
+                    });
                     egui::ScrollArea::vertical()
                         .id_salt("console_scroll")
                         .stick_to_bottom(true)
@@ -857,6 +886,251 @@ fn draw_bottom_panel(
                         });
                 }
             }
+        });
+}
+
+fn pick_scene_destination() -> Option<std::path::PathBuf> {
+    let mut path = rfd::FileDialog::new()
+        .set_file_name("Untitled.vorbe.json")
+        .add_filter("VORBE scene", &["json"])
+        .save_file()?;
+    if !scene_store::is_scene(&path) {
+        path.set_file_name(format!(
+            "{}.vorbe.json",
+            path.file_stem()?.to_string_lossy()
+        ));
+    }
+    Some(path)
+}
+
+fn queue_scene_save(commands: &mut Commands, path: std::path::PathBuf) {
+    commands.queue(move |world: &mut World| {
+        if let Err(error) = scene_store::save_scene(world, &path) {
+            world.resource_mut::<ViewerState>().log(error);
+        }
+    });
+}
+
+fn open_project_item(
+    path: std::path::PathBuf,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &EditorQueries,
+) {
+    if scene_store::is_scene(&path) {
+        world.commands.queue(move |world: &mut World| {
+            if let Err(error) = scene_store::open_scene(world, &path) {
+                world.resource_mut::<ViewerState>().log(error);
+            }
+        });
+    } else if matches!(
+        crate::scene::classify_asset_path(&path),
+        Some(ContentKind::Model3d | ContentKind::Image2d)
+    ) {
+        let ids = collect_editor_ids(queries);
+        load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
+    } else if let Err(error) = world.documents.open(path) {
+        state.log(format!("Cannot open external editor: {error}"));
+    }
+}
+
+fn run_local_command(world: &mut World, line: &str) -> String {
+    use serde_json::json;
+    let line = line.trim();
+    let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let params = match command {
+        "help" => return "Commands: world, fit, drop, restore, keep, status, new NAME, save NAME, open NAME".into(),
+        "world" | "fit" => json!({"name":"inspect_world","arguments":{"fit":command == "fit"}}),
+        "drop" | "restore" | "keep" | "status" => {
+            let action = if command == "drop" { "start" } else { command };
+            json!({"name":"gravity_preview","arguments":{"action":action}})
+        }
+        "new" | "save" | "open" => json!({"name":"scene_file","arguments":{"action":command,"name":rest.trim()}}),
+        _ => return "Unknown command. Type help to see local commands.".into(),
+    };
+    crate::bridge::call(world, &params)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|error| error)
+}
+
+fn core_icon(ui: &mut egui::Ui, name: &'static str, png: &'static [u8], color: Color32) {
+    let key = Id::new(("phosphor_core_icon", name));
+    let cached = ui.data(|data| data.get_temp::<egui::TextureHandle>(key));
+    let texture = cached.unwrap_or_else(|| {
+        let image = image::load_from_memory(png)
+            .expect("Embedded Phosphor raster")
+            .into_rgba8();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        );
+        let texture = ui
+            .ctx()
+            .load_texture(name, image, egui::TextureOptions::LINEAR);
+        ui.data_mut(|data| data.insert_temp(key, texture.clone()));
+        texture
+    });
+    ui.add(egui::Image::new((texture.id(), Vec2::splat(17.0))).tint(color));
+}
+
+fn draw_lighting_panel(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
+    egui::ScrollArea::vertical()
+        .id_salt("lighting_settings")
+        .show(ui, |ui| {
+            let warm = Color32::from_rgb(249, 202, 125);
+            ui.horizontal(|ui| {
+                core_icon(ui, "sun", include_bytes!("../assets/icons/sun.png"), warm);
+                ui.heading("Preview sun");
+                ui.checkbox(&mut state.sun_enabled, "Enabled");
+                ui.checkbox(&mut world.view_settings.shadows, "Shadows");
+            });
+            ui.separator();
+            ui.columns(2, |cols| {
+                let left = &mut cols[0];
+                left.add(
+                    egui::Slider::new(&mut state.sun_illuminance, 0.0..=100_000.0).text("Lux"),
+                );
+                left.add(
+                    egui::Slider::new(&mut world.view_settings.azimuth, -180.0..=180.0)
+                        .text("Azimuth"),
+                );
+                left.add(
+                    egui::Slider::new(&mut world.view_settings.elevation, -90.0..=90.0)
+                        .text("Elevation"),
+                );
+                left.horizontal(|ui| {
+                    ui.label("Sun color");
+                    ui.color_edit_button_rgb(&mut world.view_settings.sun_color);
+                });
+                let right = &mut cols[1];
+                right.label(egui::RichText::new("Lighting presets").strong());
+                right.horizontal_wrapped(|ui| {
+                    for (label, (lux, azimuth, elevation, color)) in [
+                        ("Daylight", (10_000.0, 35.0, 50.0, [1.0, 0.95, 0.88])),
+                        ("Golden hour", (16_000.0, -55.0, 15.0, [1.0, 0.72, 0.45])),
+                        ("Overcast", (4_000.0, 35.0, 70.0, [0.78, 0.86, 1.0])),
+                    ] {
+                        if ui.button(label).clicked() {
+                            state.sun_enabled = true;
+                            state.sun_illuminance = lux;
+                            world.view_settings.azimuth = azimuth;
+                            world.view_settings.elevation = elevation;
+                            world.view_settings.sun_color = color;
+                            state.log(format!("Lighting preset: {label}"));
+                        }
+                    }
+                });
+                right.add(
+                    egui::Slider::new(&mut world.ambient.brightness, 0.0..=2_000.0).text("Ambient"),
+                );
+            });
+        });
+}
+
+fn draw_world_panel(ui: &mut egui::Ui, state: &ViewerState, world: &mut EditorWorld) {
+    egui::ScrollArea::vertical()
+        .id_salt("world_settings")
+        .show(ui, |ui| {
+            ui.columns(2, |cols| {
+                let left = &mut cols[0];
+                left.horizontal(|ui| {
+                    core_icon(
+                        ui,
+                        "planet",
+                        include_bytes!("../assets/icons/planet.png"),
+                        BLUE,
+                    );
+                    ui.heading("World bounds");
+                });
+                left.add(
+                    egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
+                        .logarithmic(true)
+                        .text("Max dimension"),
+                );
+                left.horizontal(|ui| {
+                    let measure = ui.button("Measure").clicked();
+                    let fit = ui.button("Frame world").clicked();
+                    if measure || fit {
+                        world.commands.queue(move |world: &mut World| {
+                            world_tools::inspect_world(world, fit);
+                        });
+                    }
+                });
+                if let Some(bounds) = world.world_preview.last_bounds {
+                    let size = bounds.size();
+                    left.label(format!(
+                        "{:.2} × {:.2} × {:.2} units",
+                        size.x, size.y, size.z
+                    ));
+                    if bounds.exceeds(world.world_preview.max_size) {
+                        left.colored_label(
+                            Color32::from_rgb(249, 184, 134),
+                            "Exceeds the max dimension",
+                        );
+                    }
+                } else {
+                    left.label(egui::RichText::new("Measure the loaded 3D meshes").color(MUTED));
+                }
+
+                let right = &mut cols[1];
+                right.horizontal(|ui| {
+                    core_icon(
+                        ui,
+                        "arrow-down",
+                        include_bytes!("../assets/icons/arrow-down.png"),
+                        Color32::from_rgb(109, 223, 188),
+                    );
+                    ui.heading("Gravity preview");
+                    ui.label(world.world_preview.gravity_status());
+                });
+                let testing = world.world_preview.testing();
+                right.add_enabled(
+                    !testing,
+                    egui::Slider::new(&mut world.world_preview.gravity, 0.1..=100.0)
+                        .text("Acceleration"),
+                );
+                right.add_enabled(
+                    !testing,
+                    egui::DragValue::new(&mut world.world_preview.floor)
+                        .speed(0.05)
+                        .range(-5_000.0..=5_000.0)
+                        .prefix("Floor Y "),
+                );
+                right.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !testing && state.selected.is_some(),
+                            egui::Button::new("Drop selected"),
+                        )
+                        .clicked()
+                        && let Some(entity) = state.selected
+                    {
+                        world.commands.queue(move |world: &mut World| {
+                            if let Err(error) =
+                                world_tools::start_gravity(world, entity, None, None)
+                            {
+                                world.resource_mut::<ViewerState>().log(error);
+                            }
+                        });
+                    }
+                    let restore = ui
+                        .add_enabled(testing, egui::Button::new("Restore"))
+                        .clicked();
+                    let keep = ui
+                        .add_enabled(testing, egui::Button::new("Keep position"))
+                        .clicked();
+                    if restore || keep {
+                        world.commands.queue(move |world: &mut World| {
+                            world_tools::finish_gravity(world, keep);
+                        });
+                    }
+                });
+                right.label(
+                    egui::RichText::new("Raise the selection above the test floor.")
+                        .color(MUTED)
+                        .small(),
+                );
+            });
         });
 }
 
@@ -962,30 +1236,13 @@ fn draw_scene_panel(
                                 .text("Spawn scale"),
                         );
                         ui.separator();
-                        ui.label("\u{e472} Global Sun · viewport override");
-                        ui.checkbox(&mut state.sun_enabled, "Enabled");
-                        ui.add(
-                            egui::Slider::new(&mut state.sun_illuminance, 0.0..=100_000.0)
-                                .text("Lux"),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut world.view_settings.azimuth, -180.0..=180.0)
-                                .text("Azimuth"),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut world.view_settings.elevation, -90.0..=90.0)
-                                .text("Elevation"),
-                        );
-                        ui.color_edit_button_rgb(&mut world.view_settings.sun_color);
-                        ui.checkbox(&mut world.view_settings.shadows, "Sun shadows");
                         ui.add(
                             egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0)
                                 .text("Draw distance"),
                         );
-                        if ui.button("Reset preview lighting").clicked() {
-                            *world.view_settings = Default::default();
-                            state.sun_enabled = true;
-                            state.sun_illuminance = 10_000.0;
+                        if ui.button("Open Lighting").clicked() {
+                            state.show_content = true;
+                            state.bottom_tab = BottomTab::Lighting;
                         }
                         ui.checkbox(&mut state.show_grid, "Show grid");
                         ui.checkbox(&mut state.show_axes, "Show world axes");
@@ -1451,8 +1708,84 @@ fn draw_central_viewport(
                 );
             }
 
-            handle_viewport_pointer(ui, &response, state, world, queries, axis_lock);
+            let over_gizmo =
+                state.kind == ContentKind::Model3d && draw_orientation(ui, rect, state);
+            if !over_gizmo || state.drag != ViewportDrag::None {
+                handle_viewport_pointer(ui, &response, state, world, queries, axis_lock);
+            }
         });
+}
+
+fn draw_orientation(ui: &mut egui::Ui, viewport: Rect, state: &mut ViewerState) -> bool {
+    let center = viewport.right_top() + Vec2::new(-56.0, 78.0);
+    let area = Rect::from_center_size(center, Vec2::splat(93.0));
+    if !viewport.contains_rect(area) {
+        return false;
+    }
+    let painter = ui.painter_at(area);
+    painter.circle_filled(center, 43.0, Color32::from_black_alpha(145));
+    let inverse = state.camera.rotation().inverse();
+    let mut axes = [
+        (
+            inverse * Vec3::X,
+            "X",
+            CameraPreset::Right,
+            Color32::from_rgb(255, 122, 129),
+        ),
+        (
+            inverse * Vec3::Y,
+            "Y",
+            CameraPreset::Top,
+            Color32::from_rgb(130, 224, 155),
+        ),
+        (
+            inverse * Vec3::Z,
+            "Z",
+            CameraPreset::Front,
+            Color32::from_rgb(122, 170, 255),
+        ),
+    ];
+    axes.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+    for (direction, axis, preset, color) in axes {
+        let endpoint = center + Vec2::new(direction.x, -direction.y) * 30.0;
+        painter.line_segment([center, endpoint], Stroke::new(2.0, color));
+        let response = ui
+            .interact(
+                Rect::from_center_size(endpoint, Vec2::splat(24.0)),
+                Id::new(("view_axis", axis)),
+                Sense::click(),
+            )
+            .on_hover_text(format!("{preset:?} view"));
+        painter.circle_filled(
+            endpoint,
+            if response.hovered() { 12.0 } else { 10.0 },
+            color,
+        );
+        painter.text(
+            endpoint,
+            egui::Align2::CENTER_CENTER,
+            axis,
+            egui::FontId::proportional(12.0),
+            BG,
+        );
+        if response.clicked() {
+            state.playing = false;
+            state.camera.set_preset(preset);
+        }
+    }
+    let reset = Rect::from_center_size(center + Vec2::new(0.0, 38.0), Vec2::new(58.0, 16.0));
+    if ui
+        .put(
+            reset,
+            egui::Button::new(egui::RichText::new("Perspective").size(9.0)),
+        )
+        .clicked()
+    {
+        state.playing = false;
+        state.camera.set_preset(CameraPreset::Perspective);
+    }
+    ui.input(|input| input.pointer.hover_pos())
+        .is_some_and(|pointer| area.contains(pointer))
 }
 
 fn size_scene_cameras(rect: Rect, pixels_per_point: f32, queries: &mut EditorQueries) {

@@ -1,6 +1,8 @@
 use crate::{
     preview::ViewSettings,
-    scene::{EditorEntity, ViewerState},
+    scene::{PrimitiveKind, ViewerState},
+    scene_store,
+    world_tools::{self, WorldPreview},
 };
 use bevy::prelude::*;
 use serde_json::{Value, json};
@@ -180,46 +182,135 @@ pub fn process(world: &mut World) {
 }
 
 fn tools() -> Value {
+    let id = json!({"type":"string"});
+    let xyz = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
+    let toggle = json!({"type":"boolean"});
+    let number = json!({"type":"number"});
     json!({"tools":[
-        {"name":"inspect_scene","description":"Read scene hierarchy, local transforms, visibility and diagnostics from the live VORBE viewport.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"select_entity","description":"Select a scene entity in the viewport.","inputSchema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
-        {"name":"set_visibility","description":"Set local scene entity visibility for this session.","inputSchema":{"type":"object","properties":{"entity":{"type":"string"},"visible":{"type":"boolean"}},"required":["entity","visible"],"additionalProperties":false}},
-        {"name":"set_transform","description":"Set local translation of a scene entity for this session.","inputSchema":{"type":"object","properties":{"entity":{"type":"string"},"translation":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["entity","translation"],"additionalProperties":false}},
-        {"name":"set_sun","description":"Adjust preview sun direction and illuminance for this session.","inputSchema":{"type":"object","properties":{"azimuth":{"type":"number","minimum":-180,"maximum":180},"elevation":{"type":"number","minimum":-90,"maximum":90},"lux":{"type":"number","minimum":0,"maximum":100000}},"required":["azimuth","elevation","lux"],"additionalProperties":false}}
+        schema("inspect_scene", "List scene nodes, or query one entity.", json!({
+            "entity":id,"filter":{"type":"string"},"detail":{"enum":["compact","full"]},
+            "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}
+        }), &[]),
+        schema("set_transform", "Update local position, XYZ Euler degrees or scale.", json!({
+            "entity":id,"translation":xyz,"rotation_degrees":xyz,"scale":{"anyOf":[number,xyz]}
+        }), &["entity"]),
+        schema("select_entity", "Select an entity in the viewport.", json!({"entity":id}), &["entity"]),
+        schema("set_visibility", "Update local visibility.", json!({"entity":id,"visible":toggle}), &["entity","visible"]),
+        schema("set_sun", "Update preview sunlight.", json!({
+            "azimuth":number,"elevation":number,"lux":number,"color":xyz,"enabled":toggle,"shadows":toggle
+        }), &[]),
+        schema("inspect_world", "Measure mesh bounds and optionally frame them.", json!({"max_size":number,"fit":toggle}), &[]),
+        schema("gravity_preview", "Test a drop against a horizontal plane.", json!({
+            "action":{"enum":["start","status","restore","keep"]},"entity":id,"gravity":number,"floor":number
+        }), &["action"]),
+        schema("spawn_primitive", "Add a basic entity and return its ID.", json!({
+            "kind":{"enum":["cube","sphere","plane","point_light","empty"]},"translation":xyz
+        }), &["kind"]),
+        schema("scene_file", "Create a scene or save/open a .vorbe.json in the project folder.", json!({
+            "action":{"enum":["new","save","open"]},"name":{"type":"string"}
+        }), &["action","name"])
     ]})
 }
 
-fn belongs_to_scene(world: &World, entity: Entity) -> bool {
-    let mut current = entity;
-    loop {
-        if world.get::<EditorEntity>(current).is_some() {
-            return true;
-        }
-        let Some(parent) = world.get::<ChildOf>(current) else {
-            return false;
-        };
-        current = parent.parent();
-    }
+fn schema(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({"name":name,"description":description,
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
-pub fn snapshot(world: &mut World) -> Value {
-    let mut query = world.query::<(
-        Entity,
-        Option<&Name>,
-        Option<&Transform>,
-        Option<&Visibility>,
-        Option<&ChildOf>,
-    )>();
-    let entities: Vec<_> = query.iter(world).filter(|(entity, _, _, _, _)| belongs_to_scene(world, *entity)).map(|(entity, name, transform, visibility, parent)| {
-        let issues = transform.map(|transform| {
-            let mut issues = Vec::new();
-            if !transform.translation.is_finite() || !transform.scale.is_finite() || !transform.rotation.is_finite() { issues.push("Non-finite transform"); }
-            if transform.scale.abs().min_element() < 0.0001 { issues.push("Near-zero scale"); }
-            issues
-        }).unwrap_or_default();
-        json!({"entity":entity.to_bits().to_string(),"name":name.map(Name::as_str),"parent":parent.map(|p|p.parent().to_bits().to_string()),"translation":transform.map(|t|t.translation.to_array()),"rotation":transform.map(|t|t.rotation.to_array()),"scale":transform.map(|t|t.scale.to_array()),"visible":visibility.map(|v|*v != Visibility::Hidden),"issues":issues})
-    }).collect();
-    json!({"entities":entities,"status":world.resource::<ViewerState>().status,"persistence":"session"})
+fn entity_arg(world: &World, arg: &Value) -> Result<Entity, String> {
+    let bits = arg
+        .as_str()
+        .and_then(|id| id.parse::<u64>().ok())
+        .ok_or("Invalid entity ID")?;
+    let entity = Entity::try_from_bits(bits).ok_or("Invalid entity ID")?;
+    if !world_tools::in_scene(world, entity) {
+        return Err("Entity is absent or outside the loaded scene".into());
+    }
+    Ok(entity)
+}
+
+fn inspect(world: &mut World, args: &Value) -> Result<Value, String> {
+    if let Some(arg) = args.get("entity") {
+        let entity = entity_arg(world, arg)?;
+        return Ok(entity_details(world, entity));
+    }
+    let full = match args["detail"].as_str() {
+        None | Some("compact") => false,
+        Some("full") => true,
+        _ => return Err("Use compact or full detail".into()),
+    };
+    let filter = args["filter"].as_str().unwrap_or("").trim().to_lowercase();
+    let offset = args["offset"].as_u64().unwrap_or(0);
+    let limit = args["limit"].as_u64().unwrap_or(40).clamp(1, 100) as usize;
+    let mut query = world.query::<(Entity, Option<&Name>)>();
+    let mut matching: Vec<_> = query
+        .iter(world)
+        .filter_map(|(entity, name)| {
+            if (filter.is_empty()
+                || name.is_some_and(|name| name.as_str().to_lowercase().contains(&filter)))
+                && world_tools::in_scene(world, entity)
+            {
+                Some(entity)
+            } else {
+                None
+            }
+        })
+        .collect();
+    matching.sort_unstable_by_key(|entity| entity.index());
+    let total = matching.len();
+    let offset = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    let end = offset.saturating_add(limit).min(total);
+    let rows: Vec<_> = matching[offset..end]
+        .iter()
+        .map(|&entity| {
+            if full {
+                entity_details(world, entity)
+            } else {
+                let name = world.get::<Name>(entity).map(Name::as_str);
+                let parent = world
+                    .get::<ChildOf>(entity)
+                    .map(|relation| relation.parent().to_bits().to_string());
+                json!([entity.to_bits().to_string(), name, parent])
+            }
+        })
+        .collect();
+    let mut result = json!({"entities":rows,"total":total});
+    if !full {
+        result["fields"] = json!(["entity", "name", "parent"]);
+    }
+    if end < total {
+        result["next"] = json!(end);
+    }
+    Ok(result)
+}
+
+fn entity_details(world: &World, entity: Entity) -> Value {
+    let transform = world.get::<Transform>(entity);
+    let mut issues = Vec::new();
+    if let Some(transform) = transform {
+        if !transform.translation.is_finite()
+            || !transform.scale.is_finite()
+            || !transform.rotation.is_finite()
+        {
+            issues.push("Non-finite transform");
+        }
+        if transform.scale.abs().min_element() < 0.0001 {
+            issues.push("Near-zero scale");
+        }
+    }
+    let mut result = json!({
+        "entity":entity.to_bits().to_string(),
+        "name":world.get::<Name>(entity).map(Name::as_str),
+        "parent":world.get::<ChildOf>(entity).map(|relation|relation.parent().to_bits().to_string()),
+        "translation":transform.map(|pose|pose.translation.to_array()),
+        "rotation":transform.map(|pose|pose.rotation.to_array()),
+        "scale":transform.map(|pose|pose.scale.to_array()),
+        "visible":world.get::<Visibility>(entity).map(|value|*value != Visibility::Hidden)
+    });
+    if !issues.is_empty() {
+        result["issues"] = json!(issues);
+    }
+    result
 }
 
 fn number(args: &Value, key: &str, min: f32, max: f32) -> Result<f32, String> {
@@ -232,68 +323,239 @@ fn number(args: &Value, key: &str, min: f32, max: f32) -> Result<f32, String> {
     Ok(value)
 }
 
-fn call(world: &mut World, params: &Value) -> Result<Value, String> {
+fn vector(value: &Value, name: &str) -> Result<Vec3, String> {
+    let values = value
+        .as_array()
+        .filter(|array| array.len() == 3)
+        .ok_or_else(|| format!("Expected three {name} values"))?;
+    let mut vector = [0.0; 3];
+    for (axis, value) in values.iter().enumerate() {
+        vector[axis] = value.as_f64().ok_or_else(|| format!("Invalid {name}"))? as f32;
+    }
+    let result = Vec3::from_array(vector);
+    if !result.is_finite() {
+        return Err(format!("{name} must be finite"));
+    }
+    Ok(result)
+}
+
+fn optional_number(args: &Value, key: &str, min: f32, max: f32) -> Result<Option<f32>, String> {
+    args.get(key)
+        .map(|_| number(args, key, min, max))
+        .transpose()
+}
+
+fn boolean(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    args.get(key)
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("Expected {key} boolean"))
+        })
+        .transpose()
+}
+
+fn apply_transform(world: &mut World, entity: Entity, args: &Value) -> Result<(), String> {
+    let translation = args
+        .get("translation")
+        .map(|value| vector(value, "translation"))
+        .transpose()?;
+    let rotation = args
+        .get("rotation_degrees")
+        .map(|value| vector(value, "rotation_degrees"))
+        .transpose()?;
+    let scale = args
+        .get("scale")
+        .map(|value| {
+            let scale = if let Some(uniform) = value.as_f64() {
+                Vec3::splat(uniform as f32)
+            } else {
+                vector(value, "scale")?
+            };
+            if !scale.is_finite() || scale.abs().min_element() < 0.0001 {
+                return Err("Each scale magnitude must be at least 0.0001 and finite".to_owned());
+            }
+            Ok(scale)
+        })
+        .transpose()?;
+    if translation.is_none() && rotation.is_none() && scale.is_none() {
+        return Err("Provide translation, rotation_degrees or scale".into());
+    }
+    if world
+        .get_resource::<WorldPreview>()
+        .is_some_and(|preview| preview.overrides(entity))
+    {
+        return Err("Restore or keep the gravity test before editing this entity".into());
+    }
+    let mut transform = world
+        .get_mut::<Transform>(entity)
+        .ok_or("Entity has no Transform")?;
+    if let Some(translation) = translation {
+        transform.translation = translation;
+    }
+    if let Some(rotation) = rotation {
+        let degrees = rotation % Vec3::splat(360.0);
+        transform.rotation = Quat::from_euler(
+            EulerRot::XYZ,
+            degrees.x.to_radians(),
+            degrees.y.to_radians(),
+            degrees.z.to_radians(),
+        );
+    }
+    if let Some(scale) = scale {
+        transform.scale = scale;
+    }
+    Ok(())
+}
+
+fn apply_sun(world: &mut World, args: &Value) -> Result<(), String> {
+    let azimuth = optional_number(args, "azimuth", -180.0, 180.0)?;
+    let elevation = optional_number(args, "elevation", -90.0, 90.0)?;
+    let lux = optional_number(args, "lux", 0.0, 100_000.0)?;
+    let enabled = boolean(args, "enabled")?;
+    let shadows = boolean(args, "shadows")?;
+    let color = args
+        .get("color")
+        .map(|value| {
+            let color = vector(value, "color")?;
+            if color.min_element() < 0.0 || color.max_element() > 1.0 {
+                return Err("Color channels must be between 0 and 1".to_owned());
+            }
+            Ok(color.to_array())
+        })
+        .transpose()?;
+    let settings = &mut *world.resource_mut::<ViewSettings>();
+    if let Some(value) = azimuth {
+        settings.azimuth = value;
+    }
+    if let Some(value) = elevation {
+        settings.elevation = value;
+    }
+    if let Some(value) = shadows {
+        settings.shadows = value;
+    }
+    if let Some(value) = color {
+        settings.sun_color = value;
+    }
+    let state = &mut *world.resource_mut::<ViewerState>();
+    if let Some(value) = lux {
+        state.sun_illuminance = value;
+    }
+    if let Some(value) = enabled.or(lux.map(|value| value > 0.0)) {
+        state.sun_enabled = value;
+    }
+    Ok(())
+}
+
+fn gravity(world: &mut World, args: &Value) -> Result<Value, String> {
+    match args["action"].as_str() {
+        Some("start") => {
+            let g = optional_number(args, "gravity", 0.1, 100.0)?;
+            let floor = optional_number(args, "floor", -5_000.0, 5_000.0)?;
+            let entity = if let Some(arg) = args.get("entity") {
+                entity_arg(world, arg)?
+            } else {
+                world
+                    .resource::<ViewerState>()
+                    .selected
+                    .ok_or("Select a scene entity first")?
+            };
+            world_tools::start_gravity(world, entity, g, floor)?;
+        }
+        Some("restore") => {
+            world_tools::finish_gravity(world, false);
+        }
+        Some("keep") => {
+            world_tools::finish_gravity(world, true);
+        }
+        Some("status") => {}
+        _ => return Err("Use start, status, restore or keep".into()),
+    }
+    Ok(json!({"status":world.resource::<WorldPreview>().gravity_status()}))
+}
+
+fn scene_file(world: &mut World, args: &Value) -> Result<Value, String> {
+    let name = args["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 120 && !name.chars().any(char::is_control)
+        })
+        .ok_or("Use a name of 1 to 120 characters")?;
+    match args["action"].as_str() {
+        Some("new") => scene_store::new_scene(world, name),
+        Some(action @ ("open" | "save")) => {
+            if name.contains(['/', '\\', ':']) {
+                return Err("Use a filename in the current project folder".into());
+            }
+            let name = if scene_store::is_scene(std::path::Path::new(name)) {
+                name.to_owned()
+            } else {
+                format!("{name}.vorbe.json")
+            };
+            let path = world.resource::<ViewerState>().project_dir.join(name);
+            if action == "save" {
+                scene_store::save_scene(world, &path)?;
+            } else {
+                scene_store::open_scene(world, &path)?;
+            }
+        }
+        _ => return Err("Use new, open or save".into()),
+    }
+    Ok(json!({"updated":true}))
+}
+
+pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
-    if name == "inspect_scene" {
-        return Ok(snapshot(world));
-    }
-    if name == "set_sun" {
-        let azimuth = number(args, "azimuth", -180.0, 180.0)?;
-        let elevation = number(args, "elevation", -90.0, 90.0)?;
-        let lux = number(args, "lux", 0.0, 100_000.0)?;
-        let mut settings = world.resource_mut::<ViewSettings>();
-        settings.azimuth = azimuth;
-        settings.elevation = elevation;
-        let mut state = world.resource_mut::<ViewerState>();
-        state.sun_enabled = lux > 0.0;
-        state.sun_illuminance = lux;
-        return Ok(json!({"updated":true}));
-    }
-    if !matches!(name, "select_entity" | "set_visibility" | "set_transform") {
-        return Err("Unknown tool".into());
-    }
-    let bits = args["entity"]
-        .as_str()
-        .and_then(|id| id.parse::<u64>().ok())
-        .ok_or("Invalid entity ID")?;
-    let entity = Entity::try_from_bits(bits).ok_or("Invalid entity ID")?;
-    if !belongs_to_scene(world, entity) {
-        return Err("Entity is absent or outside the loaded scene".into());
-    }
     match name {
-        "select_entity" => world.resource_mut::<ViewerState>().selected = Some(entity),
-        "set_visibility" => {
-            let visible = args["visible"]
-                .as_bool()
-                .ok_or("Expected visible boolean")?;
-            let mut visibility = world
-                .get_mut::<Visibility>(entity)
-                .ok_or("Entity has no Visibility")?;
-            *visibility = if visible {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
-        "set_transform" => {
-            let values = args["translation"]
-                .as_array()
-                .filter(|array| array.len() == 3)
-                .ok_or("Expected three translation values")?;
-            let mut translation = [0.0; 3];
-            for (index, value) in values.iter().enumerate() {
-                translation[index] = value.as_f64().ok_or("Invalid translation")? as f32;
-                if !translation[index].is_finite() {
-                    return Err("Translation must be finite".into());
-                }
+        "inspect_scene" => return inspect(world, args),
+        "inspect_world" => {
+            let max_size = optional_number(args, "max_size", 1.0, 50_000.0)?;
+            let fit = boolean(args, "fit")?.unwrap_or(false);
+            if let Some(max_size) = max_size {
+                world.resource_mut::<WorldPreview>().max_size = max_size;
             }
-            world
-                .get_mut::<Transform>(entity)
-                .ok_or("Entity has no Transform")?
-                .translation = Vec3::from_array(translation);
+            let bounds = world_tools::inspect_world(world, fit);
+            let limit = world.resource::<WorldPreview>().max_size;
+            return Ok(match bounds {
+                Some(bounds) => json!({"min":bounds.min.to_array(),"max":bounds.max.to_array(),
+                    "size":bounds.size().to_array(),"max_size":limit,"over_budget":bounds.exceeds(limit)}),
+                None => json!({"bounds":null,"max_size":limit}),
+            });
         }
-        _ => unreachable!(),
+        "set_sun" => apply_sun(world, args)?,
+        "gravity_preview" => return gravity(world, args),
+        "scene_file" => return scene_file(world, args),
+        "spawn_primitive" => {
+            let kind = serde_json::from_value::<PrimitiveKind>(args["kind"].clone())
+                .map_err(|_| "Unknown primitive kind")?;
+            let translation = args
+                .get("translation")
+                .map(|value| vector(value, "translation"))
+                .transpose()?;
+            let entity = scene_store::spawn_at(world, kind, translation);
+            return Ok(json!({"entity":entity.to_bits().to_string()}));
+        }
+        "select_entity" | "set_visibility" | "set_transform" => {
+            let entity = entity_arg(world, &args["entity"])?;
+            match name {
+                "select_entity" => world.resource_mut::<ViewerState>().selected = Some(entity),
+                "set_visibility" => {
+                    let visible = boolean(args, "visible")?.ok_or("Expected visible boolean")?;
+                    let mut visibility = world
+                        .get_mut::<Visibility>(entity)
+                        .ok_or("Entity has no Visibility")?;
+                    *visibility = if visible {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                }
+                _ => apply_transform(world, entity, args)?,
+            }
+        }
+        _ => return Err("Unknown tool".into()),
     }
     Ok(json!({"updated":true}))
 }
@@ -301,6 +563,7 @@ fn call(world: &mut World, params: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::EditorEntity;
 
     fn scene() -> World {
         let mut world = World::new();
@@ -339,7 +602,7 @@ mod tests {
             .spawn((Name::new("Child"), Transform::default(), ChildOf(root)))
             .id();
         world.spawn((Name::new("Camera"), Transform::default()));
-        let result = snapshot(&mut world);
+        let result = inspect(&mut world, &json!({"detail":"full"})).unwrap();
         let nodes = result["entities"].as_array().unwrap();
         assert_eq!(nodes.len(), 2);
         assert!(
@@ -362,6 +625,55 @@ mod tests {
             world.get::<Transform>(entity).unwrap().translation,
             Vec3::ZERO
         );
+    }
+
+    #[test]
+    fn scale_and_rotation_preserve_unspecified_translation() {
+        let mut world = scene();
+        let entity = world
+            .spawn((EditorEntity, Transform::from_xyz(3., 4., 5.)))
+            .id();
+        let entity_id = entity.to_bits().to_string();
+        call(
+            &mut world,
+            &json!({"name":"set_transform","arguments":{
+                "entity":entity_id,"scale":2.5,"rotation_degrees":[0, 90, 0]
+            }}),
+        )
+        .unwrap();
+        let saved = *world.get::<Transform>(entity).unwrap();
+        assert_eq!(saved.translation, Vec3::new(3., 4., 5.));
+        assert_eq!(saved.scale, Vec3::splat(2.5));
+        assert!((saved.rotation * Vec3::X).abs_diff_eq(Vec3::NEG_Z, 0.0001));
+        assert!(
+            call(
+                &mut world,
+                &json!({"name":"set_transform","arguments":{
+                    "entity":entity_id,"translation":[1, 2, 3],"scale":[1, 0, 1]
+                }})
+            )
+            .is_err()
+        );
+        assert_eq!(*world.get::<Transform>(entity).unwrap(), saved);
+    }
+
+    #[test]
+    fn compact_inspection_pages_without_unrequested_transforms() {
+        let mut world = scene();
+        let first = world
+            .spawn((EditorEntity, Name::new("Cube A"), Transform::default()))
+            .id();
+        world.spawn((EditorEntity, Name::new("Cube B"), Transform::default()));
+        world.spawn((EditorEntity, Name::new("Light"), Transform::default()));
+        let result = inspect(&mut world, &json!({"filter":"CUBE","limit":1})).unwrap();
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["next"], 1);
+        assert_eq!(
+            result["entities"][0],
+            json!([first.to_bits().to_string(), "Cube A", null])
+        );
+        let details = inspect(&mut world, &json!({"entity":first.to_bits().to_string()})).unwrap();
+        assert_eq!(details["scale"], json!([1.0, 1.0, 1.0]));
     }
 
     #[test]

@@ -199,12 +199,14 @@ pub fn update_animations(
 pub fn update_idle_mode(
     state: Res<ViewerState>,
     preview: Res<AnimationPreview>,
+    world_preview: Res<crate::world_tools::WorldPreview>,
     keys: Res<ButtonInput<KeyCode>>,
     mut settings: ResMut<bevy::winit::WinitSettings>,
 ) {
     use bevy::winit::UpdateMode;
     let active = state.playing
         || preview.playing
+        || world_preview.active()
         || state.drag != crate::scene::ViewportDrag::None
         || keys.get_pressed().next().is_some();
     settings.focused_mode = if active {

@@ -5,7 +5,10 @@ mod documents;
 mod folder_colors;
 mod preview;
 mod scene;
+mod scene_store;
+mod thumbnails;
 mod ui;
+mod world_tools;
 
 use bevy::{
     asset::{AssetPlugin, UnapprovedPathMode},
@@ -40,6 +43,7 @@ fn main() {
             ..default()
         })
         .init_resource::<ViewerState>()
+        .init_resource::<world_tools::WorldPreview>()
         .init_resource::<documents::Documents>()
         .init_resource::<preview::ViewSettings>()
         .init_resource::<preview::AnimationPreview>()
@@ -73,6 +77,7 @@ fn main() {
                 viewport_keyboard_controls,
                 draw_viewport_gizmos,
                 preview::update_view_settings,
+                world_tools::tick_gravity,
                 preview::update_animations,
                 preview::update_idle_mode,
             ),
@@ -133,6 +138,13 @@ fn open_cli_asset(
             if let Some(path) = args.next() {
                 let path = std::path::PathBuf::from(path);
                 match path.canonicalize() {
+                    Ok(path) if scene_store::is_scene(&path) => {
+                        commands.queue(move |world: &mut World| {
+                            if let Err(error) = scene_store::open_scene(world, &path) {
+                                world.resource_mut::<ViewerState>().log(error);
+                            }
+                        });
+                    }
                     Ok(path) => scene::load_asset(path, &mut state, &mut commands, &server, &[]),
                     Err(error) => state.log(format!("Cannot open asset: {error}")),
                 }

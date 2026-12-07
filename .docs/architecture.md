@@ -12,6 +12,10 @@ O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. A câmera rende
 | `src/content_browser.rs` | Pasta atual, busca e visualizações virtualizadas em grade e lista |
 | `src/documents.rs` | Abertura de arquivos no editor externo e acompanhamento dos processos |
 | `src/bridge.rs` | Servidor MCP stdio, inspeção e operações sobre entidades da cena |
+| `src/scene_store.rs` | Documento de cena versionado, com carga validada e gravação atômica |
+| `src/world_tools.rs` | Limites de meshes e prévia reversível de queda |
+| `src/thumbnails.rs` | Geração em segundo plano e cache de miniaturas |
+
 
 ## Hierarquia
 
@@ -42,3 +46,10 @@ O editor permite carregar caminhos externos selecionados pelo usuário, incluind
 ## Atualização em repouso
 
 Sem animação, rotação de câmera, arrasto ou tecla pressionada, a janela usa atualização reativa com intervalo de 100 ms. Durante interação e reprodução, o modo é contínuo. Fora de foco, o intervalo é 250 ms. A janela responde a eventos de entrada e o MCP continua sendo processado.
+
+
+## Cenas e prévias
+
+O documento de cena tem teto de 2 MiB e 2.048 primitivas. A pose do asset de origem e as primitivas são reconstruídas com os plugins normais do Bevy. O caminho do asset é relativo ao documento quando o arquivo está na mesma pasta ou em um descendente. Os arquivos de origem permanecem no lugar. A carga valida o documento antes de trocar a cena atual.
+
+A queda usa deslocamento vertical calculado por tempo e a caixa do mesh em coordenadas de mundo. Essa ferramenta fornece uma prévia rápida de apoio em um plano. O limite de tamanho mede a maior dimensão ocupada pelos meshes e alimenta um aviso. A grade do explorador decodifica de forma assíncrona imagens de até 4.096 pixels por eixo e mantém até 64 miniaturas em memória.

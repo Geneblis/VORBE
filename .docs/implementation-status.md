@@ -5,15 +5,16 @@ Este documento acompanha o que já foi implementado e os recursos ainda pendente
 | Área | Implementado | Pendente |
 | --- | --- | --- |
 | Hierarquia | Nós reais, expansão, filtro com ancestrais, seleção, foco, coluna de visibilidade e indicação de ocultação herdada | Reparenting, seleção múltipla e undo |
-| Sol global | Sol exclusivo da prévia, cor, lux, azimute, elevação e sombras | Persistência e identificação de sol importado |
-| Viewport 3D | Alcance fixo da câmera, seleção, transformações e gizmos existentes | Resolução interna, presets, alcance adaptativo e LOD |
+| Iluminação | Aba Lighting com sol, cor, lux, azimute, elevação, sombras, ambiente e presets. Configuração salva na cena VORBE | Detecção do sol importado |
+| Viewport 3D | Seleção, transformações, distância de renderização e gizmo interativo de orientação X/Y/Z | Resolução interna adaptativa e LOD |
 | Animação | Clipes GLTF, play, pause, stop, tempo, velocidade e loop | Inspeção contextual por alvo e prévia estrutural de UI |
-| Assets | Grade e lista, ícones por tipo, navegação e criação de pastas, cores automáticas e personalizadas, busca e editor externo | Miniaturas de modelos e imagens |
+| Assets | Grade e lista, miniaturas PNG/JPEG, ícones por tipo, pastas com cores, busca e editor externo | Miniaturas renderizadas para modelos e materiais externos |
 | Materiais | Cor, metalicidade e rugosidade StandardMaterial | Grafo de materiais e compilação de shaders |
 | Diagnóstico | Transformações não finitas e escala próxima de zero via MCP | Overlays, recursos ausentes, captura e comparação A/B |
-| Integração IA | CLI para abrir assets e MCP stdio, nome e versão do cliente, estado da sessão e última chamada de ferramenta | Persistência de cena e integração com projetos Bevy arbitrários |
+| Integração IA | MCP stdio com inspeção paginada, transformação, primitivas, iluminação, cenas, limites e queda. Console com comandos locais | Integração com ECS de jogos Bevy em execução |
 | Estrutura visual | Hierarquia à esquerda, viewport central, inspector à direita, explorador virtualizado inferior com aba Agents, divisores arrastáveis, painéis recolhíveis, abas coloridas, gradiente VORBE e ícones Phosphor usados pelo Renzora | Docking, múltiplos viewports e migração Ember |
-| Física e 2D | Navegação e imagens 2D existentes | Simulação, tilemaps, colisão e orientação de grades |
+| Cenas | Criar, salvar e abrir documentos locais com primitivas, pose do asset de origem, iluminação e mundo | Persistir materiais editados e ajustes em nós internos do GLTF |
+| Mundo e 2D | Limites dos meshes, dimensão máxima de referência, enquadramento, queda reversível sobre plano e visualização de imagens | Colisões entre corpos, tilemaps e física de jogo |
 | Recursos | Features selecionadas, sombras desativadas, lista virtualizada, atualização reativa e medição inicial de RAM | Benchmark em GPU, instalação release, orçamento de assets e streaming |
 
 A adaptação mantém a base VORBE. A adoção integral do workspace Renzora envolve o Bevy modificado e o shell Ember daquele projeto, além de funcionalidades além do viewport.
