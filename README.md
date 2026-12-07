@@ -12,7 +12,7 @@
 
 ---
 
-![Viewport do VORBE com hierarquia e animação GLTF](assets/previews/vorbe.jpg)
+![Viewport do VORBE com grade de conteúdo e painéis redimensionáveis](assets/previews/vorbe.jpg)
 
 VORBE é um visualizador de cenas Bevy e editor de ajustes visuais em Rust. O usuário inspeciona a cena e uma IA pode consultar e ajustar a mesma sessão por MCP. A identidade visual mantém o gradiente azul e roxo.
 
@@ -28,12 +28,13 @@ O modo `--mcp` abre o mesmo editor e recebe JSON-RPC por stdin, com uma mensagem
 ## Funcionalidades
 
 - Viewports 3D e 2D com seleção, translação, rotação, escala e câmera livre.
-- Hierarquia à esquerda com nós GLTF reais, expansão, filtro por descendentes, seleção, foco por duplo clique e visibilidade local por entidade.
+- Painéis redimensionáveis e recolhíveis, barra de reprodução com Play, Pause, Stop e Restart, e abas de inspector com ícones e cores próprias.
+- Hierarquia à esquerda com nós GLTF reais, expansão, filtro por descendentes, seleção, foco por duplo clique e uma coluna de visibilidade que distingue entidades ocultas das que herdam o estado do pai.
 - Inspector à direita com transformação, visibilidade e ajustes de materiais StandardMaterial. Materiais compartilhados afetam todas as entidades que os utilizam.
 - Sol da prévia com azimute, elevação, iluminância em lux, cor e sombras opcionais. Distância máxima da câmera configurável.
 - Reprodução de clipes GLTF/GLB com seleção, play, pause, retorno ao início, busca temporal, velocidade e repetição. A rotação turntable continua disponível separadamente.
-- Project browser com abertura por duplo clique de modelos, imagens e arquivos de texto suportados. O explorador navega por pastas e usa uma lista virtualizada para limitar o trabalho de desenho aos arquivos visíveis. Arquivos de texto abrem no editor externo.
-- MCP com inspeção da cena, seleção, translação, visibilidade e ajustes do sol. IDs são strings que preservam a geração da entidade. A inspeção inclui diagnósticos de transformações inválidas e escalas próximas de zero.
+- Explorador Content com grade de ícones, lista, painel de pastas, caminho clicável e busca. Modelos e imagens abrem no viewport por duplo clique, e os demais arquivos abrem no editor externo.
+- MCP com inspeção da cena, seleção, translação, visibilidade e ajustes do sol. A barra exibe o cliente conectado, e o botão de conexão mostra sua versão e a última chamada de ferramenta. IDs são strings que preservam a geração da entidade. A inspeção inclui diagnósticos de transformações inválidas e escalas próximas de zero.
 
 Os ajustes de cena, materiais e iluminação pertencem à sessão atual. Arquivos de texto são abertos no editor externo escolhido pelo usuário. Cenas persistentes, undo/redo, edição de grafos de materiais, compilação de shaders, tilemaps e prévia de UI continuam no planejamento.
 
@@ -46,7 +47,7 @@ A fonte Phosphor foi obtida do Renzora Engine, commit `163266c97dd8d28a496da6b76
 - [Renzora Engine](https://github.com/renzora/engine)
 - [Phosphor Icons](https://github.com/phosphor-icons/core)
 
-![Inspector de materiais do VORBE](assets/previews/materials.jpg)
+![Modo lista, visibilidade e cliente MCP no VORBE](assets/previews/materials.jpg)
 
 As capturas mostram a cena de teste Animated Cube, doada por Norbert Nopper ao projeto glTF Sample Models do Khronos Group.
 
@@ -78,10 +79,11 @@ O código do aplicativo usa Rust. A documentação usa Markdown. A fonte dos íc
 
 ## Dicas de trabalho
 
+- Arraste os divisores para ajustar os painéis ou use Window para recolhê-los.
 - Abra a pasta do projeto em Folder e navegue pelo explorador inferior. Modelos e imagens abrem no viewport.
 - Configure `VORBE_EDITOR` com o caminho do seu editor preferido. Os arquivos restantes abrem nele usando argumentos diretos.
 - Use Import para ajustar o sol e o alcance da câmera. Comece com sombras desativadas e ative-as durante a revisão de iluminação.
-- Use Animation preview para escolher o clipe e ajustar o tempo. Turntable gira a câmera independentemente da animação.
+- Use o ícone de filme no topo para escolher o clipe e ajustar o tempo. O botão de órbita gira a câmera independentemente da animação.
 - Mantenha `target/` fora do Git. O Cargo baixa e compila as dependências localmente.
 
 ## Requisitos e metas de recursos
