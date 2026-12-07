@@ -1,68 +1,79 @@
 # VORBE
 
-**Explore arquivos. Inspecione cenas. Conecte sua IA ao Bevy.**
+**Seu projeto Bevy em uma janela.** Abra cenas, explore assets e acompanhe o cliente MCP conectado ao viewport.
+
+[![Rust](https://img.shields.io/badge/Rust-edi%C3%A7%C3%A3o%202024-dea584?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Bevy](https://img.shields.io/badge/Bevy-0.20.1-769bff?style=for-the-badge&logo=bevy)](https://bevy.org/)
+[![MCP](https://img.shields.io/badge/MCP-stdio-9d5bff?style=for-the-badge)](.docs/mcp.md)
+[![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-75c9b7?style=for-the-badge)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/Geneblis/VORBE?style=flat-square&color=9270ff)](https://github.com/Geneblis/VORBE/stargazers)
-![Rust](https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust)
-![Bevy](https://img.shields.io/badge/Bevy-0.20.1-5092ff?style=flat-square)
-![MCP](https://img.shields.io/badge/MCP-stdio-9d5bff?style=flat-square)
-[![MIT](https://img.shields.io/badge/license-MIT-75c9b7?style=flat-square)](LICENSE)
+[![Forks](https://img.shields.io/github/forks/Geneblis/VORBE?style=flat-square&color=769bff)](https://github.com/Geneblis/VORBE/forks)
+[![Issues](https://img.shields.io/github/issues/Geneblis/VORBE?style=flat-square&color=75c9b7)](https://github.com/Geneblis/VORBE/issues)
+[![Em desenvolvimento](https://img.shields.io/badge/Status-Em%20desenvolvimento-9270ff?style=flat-square)](.docs/implementation-status.md)
 
-[Começar](#uso) · [Dependências](#dependências) · [Atalhos](#atalhos) · [MCP](.docs/mcp.md) · [Documentação](.docs/index.md)
+[Visão geral](#visão-geral) · [Começar](#começar) · [Conexão MCP](#conexão-mcp) · [Tecnologias](#tecnologias) · [Atalhos](#atalhos) · [Contribuir](#contribuir)
 
----
+![Viewport do VORBE com cena 3D, inspetor e explorador em grade](assets/previews/vorbe.jpg)
 
-![Viewport do VORBE com grade de conteúdo e painéis redimensionáveis](assets/previews/vorbe.jpg)
+## Visão geral
 
-VORBE é um visualizador de cenas Bevy e editor de ajustes visuais em Rust. O usuário inspeciona a cena e uma IA pode consultar e ajustar a mesma sessão por MCP. A identidade visual mantém o gradiente azul e roxo.
+O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para inspecionar cenas e fazer ajustes visuais durante o trabalho em projetos Bevy. O código do aplicativo é Rust e a documentação é em português.
 
-## Uso
+| Área | O que dá para fazer |
+| --- | --- |
+| Viewport | Abrir GLTF/GLB e imagens. Selecionar, mover, girar e escalar entidades. Reproduzir clipes GLTF e ajustar a luz solar da prévia |
+| Hierarquia e inspetor | Filtrar nós, conferir a visibilidade herdada, inspecionar transformações e ajustar materiais StandardMaterial |
+| Content | Navegar por pastas, alternar grade e lista, buscar arquivos, criar pastas e personalizar suas cores. O duplo clique abre modelos e imagens no viewport e encaminha os demais ao editor externo |
+| Agents | Conferir o cliente conectado, sua versão e o resultado da última ferramenta MCP na aba ao lado do Console |
+| Layout | Redimensionar e recolher os painéis. A reprodução fica no canto superior direito |
 
-```sh
-cargo run -- --open /caminho/absoluto/modelo.glb
-cargo run -- --mcp --open /caminho/absoluto/modelo.glb
-```
+Os ajustes de cena, materiais e iluminação pertencem à sessão atual. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
 
-O modo `--mcp` abre o mesmo editor e recebe JSON-RPC por stdin, com uma mensagem por linha. Respostas usam stdout. O cliente MCP deve iniciar o binário com `--mcp` e ter acesso a uma sessão gráfica.
+## Começar
 
-## Funcionalidades
+1. Instale a versão estável do Rust pelo rustup, um linker nativo e um driver gráfico compatível com Bevy/wgpu. Consulte os pacotes do seu sistema. [Guia de instalação](.docs/setup.md)
+2. Clone o repositório e entre na pasta.
 
-- Viewports 3D e 2D com seleção, translação, rotação, escala e câmera livre.
-- Painéis redimensionáveis e recolhíveis, barra de reprodução com Play, Pause, Stop e Restart, e abas de inspector com ícones e cores próprias.
-- Hierarquia à esquerda com nós GLTF reais, expansão, filtro por descendentes, seleção, foco por duplo clique e uma coluna de visibilidade que distingue entidades ocultas das que herdam o estado do pai.
-- Inspector à direita com transformação, visibilidade e ajustes de materiais StandardMaterial. Materiais compartilhados afetam todas as entidades que os utilizam.
-- Sol da prévia com azimute, elevação, iluminância em lux, cor e sombras opcionais. Distância máxima da câmera configurável.
-- Reprodução de clipes GLTF/GLB com seleção, play, pause, retorno ao início, busca temporal, velocidade e repetição. A rotação turntable continua disponível separadamente.
-- Explorador Content com grade de ícones, lista, painel de pastas, caminho clicável e busca. Modelos e imagens abrem no viewport por duplo clique, e os demais arquivos abrem no editor externo.
-- MCP com inspeção da cena, seleção, translação, visibilidade e ajustes do sol. A barra exibe o cliente conectado, e o botão de conexão mostra sua versão e a última chamada de ferramenta. IDs são strings que preservam a geração da entidade. A inspeção inclui diagnósticos de transformações inválidas e escalas próximas de zero.
+   ```sh
+   git clone https://github.com/Geneblis/VORBE.git
+   cd VORBE
+   ```
 
-Os ajustes de cena, materiais e iluminação pertencem à sessão atual. Arquivos de texto são abertos no editor externo escolhido pelo usuário. Cenas persistentes, undo/redo, edição de grafos de materiais, compilação de shaders, tilemaps e prévia de UI continuam no planejamento.
+3. Compile e abra um modelo.
 
-## Referência e créditos
+   ```sh
+   cargo build --locked
+   cargo run --locked -- --open /caminho/absoluto/modelo.glb
+   ```
 
-A organização em hierarquia, viewport, inspector e navegador de conteúdo usa o Renzora Engine como referência. A integração preserva o aplicativo Bevy/egui do VORBE. O Renzora atual usa uma variante própria do Bevy e o toolkit Ember, cuja adoção completa ainda exigiria outra migração.
+### Dicas de uso
 
-A fonte Phosphor foi obtida do Renzora Engine, commit `163266c97dd8d28a496da6b76a85745c4ce18432`. Seus arquivos de licença acompanham a fonte em `assets/fonts`. Os ícones usam os mesmos glifos Phosphor do projeto de referência.
+- Abra a pasta do projeto em **Folder…**. Use as setas do caminho para subir, a busca para filtrar e o ícone de pasta com sinal de adição para criar uma pasta.
+- Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
+- Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
+- Em **Import**, ajuste a luz solar, as sombras e o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
 
-- [Renzora Engine](https://github.com/renzora/engine)
-- [Phosphor Icons](https://github.com/phosphor-icons/core)
+## Conexão MCP
 
-![Modo lista, visibilidade e cliente MCP no VORBE](assets/previews/materials.jpg)
+No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O VORBE exibe a cena e executa as ferramentas de inspeção e ajuste. A conversa fica no aplicativo cliente.
 
-As capturas mostram a cena de teste Animated Cube, doada por Norbert Nopper ao projeto glTF Sample Models do Khronos Group.
+Abra **Agents**, ao lado de **Console**, para copiar a configuração, conferir o cliente e ver a última ferramenta executada. [Guia MCP e configuração](.docs/mcp.md)
 
-## Dependências
+![Aba Agents ao lado do Console exibindo o cliente MCP conectado](assets/previews/materials.jpg)
 
-| Biblioteca | Versão | Função |
-| --- | --- | --- |
-| Rust | Edição 2024 | Implementação do aplicativo |
-| Bevy | 0.20.1 | ECS, renderer, cenas, animações e assets |
-| bevy_egui | 0.43.1 | Interface nativa do editor |
-| rfd | 0.17 | Seleção de arquivos e pastas |
-| serde_json | 1 | Protocolo MCP JSON-RPC |
-| Phosphor | Fonte incorporada | Ícones usados pelo Renzora |
+## Tecnologias
 
-O código do aplicativo usa Rust. A documentação usa Markdown. A fonte dos ícones e as capturas de tela são os assets da interface e da documentação.
+| Dependência | Papel |
+| --- | --- |
+| Rust 2024 | Código do aplicativo |
+| Bevy 0.20.1 | Cenas, renderer, animação, imagens e ECS |
+| bevy_egui 0.43.1 | Interface nativa |
+| rfd 0.17 | Seleção de arquivos e pastas |
+| serde_json 1 | Protocolo MCP e preferências locais |
+| Phosphor | Fonte de ícones incorporada |
+
+A referência de operação é **8–16 GB de RAM**, com objetivo de reduzir o uso em cenas pequenas. A meta de armazenamento do repositório é **até 20 GB**. `target/`, o toolchain e os assets abertos são medidos separadamente. O tamanho do projeto aberto influencia a memória usada em execução. [Arquitetura](.docs/architecture.md)
 
 ## Atalhos
 
@@ -70,35 +81,28 @@ O código do aplicativo usa Rust. A documentação usa Markdown. A fonte dos íc
 | --- | --- |
 | Voar pela cena | Botão direito + WASD, Q e E |
 | Orbitar | Botão do meio + arrastar |
-| Pan | Shift + botão do meio |
+| Deslocar a câmera | Shift + botão do meio |
 | Zoom | Scroll |
 | Selecionar, mover, girar e escalar | Q, W, E e R |
-| Focar seleção | F ou duplo clique na hierarquia |
-| Abrir pasta, modelo, imagem ou documento | Duplo clique no explorador |
-| Reproduzir animação | Play na barra superior |
+| Focar a seleção | F ou duplo clique na hierarquia |
+| Abrir o item selecionado no explorador | Enter ou duplo clique |
 
-## Dicas de trabalho
+[Guia da interface](.docs/topics/interface.md) · [Índice da documentação](.docs/index.md)
 
-- Arraste os divisores para ajustar os painéis ou use Window para recolhê-los.
-- Abra a pasta do projeto em Folder e navegue pelo explorador inferior. Modelos e imagens abrem no viewport.
-- Configure `VORBE_EDITOR` com o caminho do seu editor preferido. Os arquivos restantes abrem nele usando argumentos diretos.
-- Use Import para ajustar o sol e o alcance da câmera. Comece com sombras desativadas e ative-as durante a revisão de iluminação.
-- Use o ícone de filme no topo para escolher o clipe e ajustar o tempo. O botão de órbita gira a câmera independentemente da animação.
-- Mantenha `target/` fora do Git. O Cargo baixa e compila as dependências localmente.
+## Estrutura do projeto
 
-## Requisitos e metas de recursos
+| Caminho | Conteúdo |
+| --- | --- |
+| `src/` | Aplicativo Rust, viewport, explorador e ponte MCP |
+| `assets/` | Fonte Phosphor e capturas do projeto |
+| `.docs/` | Guias, arquitetura e tabela de implementação |
 
-A implementação e a comunicação MCP usam Rust. O binário instalado inclui a fonte e dispensa Node.js, Python e navegador. O sistema operacional precisa de drivers gráficos compatíveis com Bevy/wgpu. Compilar requer Rust e um linker nativo. Detalhes em [.docs/setup.md](.docs/setup.md).
+## Contribuir
 
-A referência de operação é 8–16 GB de RAM, buscando consumo menor em cenas pequenas. O repositório deve permanecer abaixo de 20 GB. Dependências compiladas, toolchain e assets do projeto aberto têm medições próprias. Consumo real depende de modelos, texturas, GPU, sistema e cena. Esses limites precisam de medições do executável com cenas representativas.
+Para propor mudanças, abra uma issue ou um pull request. Num relato de erro, inclua o sistema operacional, a versão do Rust, os passos para reproduzir e o que apareceu no Console. Execute `cargo fmt --check` e `cargo test --locked` antes de enviar. [Issues do VORBE](https://github.com/Geneblis/VORBE/issues)
 
-Áudio e gamepad foram removidos das features selecionadas. Sombras começam desativadas. Builds de desenvolvimento dispensam símbolos e cache incremental. A distribuição usa otimização por tamanho e remoção de símbolos. O cache de compilação e o toolchain devem ser medidos separadamente da instalação.
+## Créditos e licença
 
-## Documentação
+A organização do viewport e a iconografia usam o Renzora Engine como referência. A fonte Phosphor veio do commit `163266c97dd8d28a496da6b76a85745c4ce18432` do Renzora e acompanha suas licenças em `assets/fonts`. As capturas usam a cena Animated Cube, contribuída por Norbert Nopper ao Khronos Group. [Renzora Engine](https://github.com/renzora/engine) · [Phosphor Icons](https://github.com/phosphor-icons/core)
 
-- [.docs/index.md](.docs/index.md)
-- [.docs/architecture.md](.docs/architecture.md)
-- [.docs/mcp.md](.docs/mcp.md)
-- [.docs/implementation-status.md](.docs/implementation-status.md)
-
-O badge de stars consulta o GitHub público e depende da visibilidade do repositório. Em um repositório privado, a consulta pública pode ficar indisponível.
+O VORBE é distribuído sob a licença MIT. Badges do GitHub que consultam dados públicos dependem da visibilidade do repositório. [Licença](LICENSE) · [Contribuidores](https://github.com/Geneblis/VORBE/graphs/contributors)
