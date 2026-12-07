@@ -3,11 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{
-    gltf::GltfAssetLabel,
-    prelude::*,
-    world_serialization::WorldAssetRoot,
-};
+use bevy::{gltf::GltfAssetLabel, prelude::*, world_serialization::WorldAssetRoot};
 
 use crate::camera::{CameraRig, EditorCamera2d, EditorCamera3d};
 
@@ -209,6 +205,9 @@ pub fn classify_asset_path(path: &Path) -> Option<ContentKind> {
     match ext.as_str() {
         "gltf" | "glb" => Some(ContentKind::Model3d),
         "png" | "jpg" | "jpeg" => Some(ContentKind::Image2d),
+        "rs" | "toml" | "ron" | "json" | "wgsl" | "wesl" | "material" | "md" => {
+            Some(ContentKind::Empty)
+        }
         _ => None,
     }
 }
@@ -233,7 +232,11 @@ pub fn scan_directory(dir: &Path) -> Vec<AssetEntry> {
             .to_string();
         items.push(AssetEntry { name, path, kind });
     }
-    items.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    items.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
     items
 }
 
@@ -242,7 +245,8 @@ pub fn matches_filter(name: &str, filter: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    name.to_ascii_lowercase().contains(&trimmed.to_ascii_lowercase())
+    name.to_ascii_lowercase()
+        .contains(&trimmed.to_ascii_lowercase())
 }
 
 pub fn apply_tool_drag(
@@ -285,14 +289,19 @@ pub fn apply_tool_drag(
                 Some(AxisLock::Z) => transform.scale.z *= factor,
                 None => transform.scale *= factor,
             }
-            transform.scale = transform.scale.clamp(Vec3::splat(0.01), Vec3::splat(1000.0));
+            transform.scale = transform
+                .scale
+                .clamp(Vec3::splat(0.01), Vec3::splat(1000.0));
         }
     }
 }
 
 pub fn pick_asset() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("VORBE supported assets", &["gltf", "glb", "png", "jpg", "jpeg"])
+        .add_filter(
+            "VORBE supported assets",
+            &["gltf", "glb", "png", "jpg", "jpeg"],
+        )
         .add_filter("3D scenes", &["gltf", "glb"])
         .add_filter("2D images", &["png", "jpg", "jpeg"])
         .pick_file()
@@ -331,11 +340,19 @@ pub fn load_asset(
     asset_server: &AssetServer,
     editor_entities: &[Entity],
 ) {
-    clear_scene(state, commands, editor_entities);
     let Some(kind) = classify_asset_path(&path) else {
         state.log("Unsupported format. Choose GLTF, GLB, PNG or JPG.");
         return;
     };
+    if kind == ContentKind::Empty {
+        state.log("Open text assets through the Project browser.");
+        return;
+    }
+    if !path.is_file() {
+        state.log("Asset file does not exist.");
+        return;
+    }
+    clear_scene(state, commands, editor_entities);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -351,7 +368,10 @@ pub fn load_asset(
     match kind {
         ContentKind::Model3d => {
             let scene_asset = GltfAssetLabel::Scene(0).from_asset(path.clone());
-            let handle = asset_server.load_builder().override_unapproved().load(scene_asset);
+            let handle = asset_server
+                .load_builder()
+                .override_unapproved()
+                .load(scene_asset);
             let root = commands
                 .spawn((
                     WorldAssetRoot(handle),
@@ -367,7 +387,10 @@ pub fn load_asset(
             state.log(format!("Loaded 3D scene: {}", path.display()));
         }
         ContentKind::Image2d => {
-            let handle: Handle<Image> = asset_server.load_builder().override_unapproved().load(path.clone());
+            let handle: Handle<Image> = asset_server
+                .load_builder()
+                .override_unapproved()
+                .load(path.clone());
             let root = commands
                 .spawn((
                     Sprite::from_image(handle),
@@ -472,7 +495,11 @@ pub fn spawn_primitive(
     entity
 }
 
-pub fn delete_selected(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
+pub fn delete_selected(
+    state: &mut ViewerState,
+    commands: &mut Commands,
+    editor_entities: &[Entity],
+) {
     let Some(entity) = state.selected.take() else {
         state.log("No entity selected to delete");
         return;
@@ -511,8 +538,14 @@ pub fn focus_selected(state: &mut ViewerState, global_transforms: &Query<&Global
 pub fn update_editor_cameras(
     time: Res<Time>,
     mut state: ResMut<ViewerState>,
-    mut cameras_3d: Query<(&mut Transform, &mut Camera), (With<EditorCamera3d>, Without<EditorCamera2d>)>,
-    mut cameras_2d: Query<(&mut Transform, &mut Camera), (With<EditorCamera2d>, Without<EditorCamera3d>)>,
+    mut cameras_3d: Query<
+        (&mut Transform, &mut Camera),
+        (With<EditorCamera3d>, Without<EditorCamera2d>),
+    >,
+    mut cameras_2d: Query<
+        (&mut Transform, &mut Camera),
+        (With<EditorCamera2d>, Without<EditorCamera3d>),
+    >,
 ) {
     if state.playing && state.kind == ContentKind::Model3d {
         state.camera.tick_turntable(time.delta_secs());
@@ -565,7 +598,8 @@ pub fn viewport_keyboard_controls(
 
     if state.drag == ViewportDrag::Freelook {
         let input = crate::camera::FlyInput {
-            forward: (keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32) as f32,
+            forward: (keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32)
+                as f32,
             right: (keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32) as f32,
             up: (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32,
             fast: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
@@ -614,8 +648,16 @@ pub fn draw_viewport_gizmos(
             } else {
                 Color::srgba(0.38, 0.42, 0.52, 0.13)
             };
-            gizmos.line(Vec3::new(-extent, 0.0, position), Vec3::new(extent, 0.0, position), color);
-            gizmos.line(Vec3::new(position, 0.0, -extent), Vec3::new(position, 0.0, extent), color);
+            gizmos.line(
+                Vec3::new(-extent, 0.0, position),
+                Vec3::new(extent, 0.0, position),
+                color,
+            );
+            gizmos.line(
+                Vec3::new(position, 0.0, -extent),
+                Vec3::new(position, 0.0, extent),
+                color,
+            );
         }
     }
     if state.show_axes {
@@ -654,9 +696,18 @@ fn draw_tool_gizmo(gizmos: &mut Gizmos, tool: EditorTool, origin: Vec3, len: f32
                 origin + Vec3::new(-h, h, h),
             ];
             for (a, b) in [
-                (0, 1), (1, 2), (2, 3), (3, 0),
-                (4, 5), (5, 6), (6, 7), (7, 4),
-                (0, 4), (1, 5), (2, 6), (3, 7),
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 0),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 4),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
             ] {
                 gizmos.line(corners[a], corners[b], gold);
             }
@@ -713,10 +764,22 @@ mod tests {
 
     #[test]
     fn classify_asset_path_handles_supported_and_unknown_extensions() {
-        assert_eq!(classify_asset_path(Path::new("model.glb")), Some(ContentKind::Model3d));
-        assert_eq!(classify_asset_path(Path::new("scene.GLTF")), Some(ContentKind::Model3d));
-        assert_eq!(classify_asset_path(Path::new("tex.PNG")), Some(ContentKind::Image2d));
-        assert_eq!(classify_asset_path(Path::new("photo.jpeg")), Some(ContentKind::Image2d));
+        assert_eq!(
+            classify_asset_path(Path::new("model.glb")),
+            Some(ContentKind::Model3d)
+        );
+        assert_eq!(
+            classify_asset_path(Path::new("scene.GLTF")),
+            Some(ContentKind::Model3d)
+        );
+        assert_eq!(
+            classify_asset_path(Path::new("tex.PNG")),
+            Some(ContentKind::Image2d)
+        );
+        assert_eq!(
+            classify_asset_path(Path::new("photo.jpeg")),
+            Some(ContentKind::Image2d)
+        );
         assert_eq!(classify_asset_path(Path::new("notes.txt")), None);
         assert_eq!(classify_asset_path(Path::new("no_ext")), None);
     }

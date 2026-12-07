@@ -1,4 +1,7 @@
+mod bridge;
 mod camera;
+mod documents;
+mod preview;
 mod scene;
 mod ui;
 
@@ -13,15 +16,17 @@ use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryE
 
 use crate::{
     camera::{EditorCamera2d, EditorCamera3d},
-    scene::{
-        draw_viewport_gizmos, update_editor_cameras, viewport_keyboard_controls, ViewerState,
-    },
+    scene::{ViewerState, draw_viewport_gizmos, update_editor_cameras, viewport_keyboard_controls},
     ui::editor_ui,
 };
 
 fn main() {
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.075, 0.082, 0.11)))
+    let input = bridge::start();
+    let mut app = App::new();
+    if let Some(input) = input {
+        app.insert_resource(input);
+    }
+    app.insert_resource(ClearColor(Color::srgb(0.075, 0.082, 0.11)))
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb(0.74, 0.82, 1.0),
             brightness: 420.0,
@@ -32,6 +37,9 @@ fn main() {
             ..default()
         })
         .init_resource::<ViewerState>()
+        .init_resource::<documents::Documents>()
+        .init_resource::<preview::ViewSettings>()
+        .init_resource::<preview::AnimationPreview>()
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -53,13 +61,16 @@ fn main() {
                 }),
         )
         .add_plugins(EguiPlugin::default())
-        .add_systems(Startup, setup_viewport)
+        .add_systems(Startup, (setup_viewport, open_cli_asset))
+        .add_systems(Update, bridge::process)
         .add_systems(
             Update,
             (
                 update_editor_cameras,
                 viewport_keyboard_controls,
                 draw_viewport_gizmos,
+                preview::update_view_settings,
+                preview::update_animations,
             ),
         )
         .add_systems(EguiPrimaryContextPass, editor_ui)
@@ -98,9 +109,30 @@ fn setup_viewport(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 10_000.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: false,
             ..default()
         },
+        preview::PreviewSun,
+        Name::new("Preview Sun"),
         Transform::from_xyz(4.0, 7.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+}
+
+fn open_cli_asset(
+    mut commands: Commands,
+    mut state: ResMut<ViewerState>,
+    server: Res<AssetServer>,
+) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--open" {
+            if let Some(path) = args.next() {
+                let path = std::path::PathBuf::from(path);
+                match path.canonicalize() {
+                    Ok(path) => scene::load_asset(path, &mut state, &mut commands, &server, &[]),
+                    Err(error) => state.log(format!("Cannot open asset: {error}")),
+                }
+            }
+        }
+    }
 }
