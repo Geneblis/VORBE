@@ -1,5 +1,6 @@
 mod bridge;
 mod camera;
+mod content_browser;
 mod documents;
 mod preview;
 mod scene;
@@ -23,6 +24,7 @@ use crate::{
 fn main() {
     let input = bridge::start();
     let mut app = App::new();
+    app.insert_resource(bridge::AgentSession::new(input.is_some()));
     if let Some(input) = input {
         app.insert_resource(input);
     }

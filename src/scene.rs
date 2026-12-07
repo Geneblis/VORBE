@@ -110,7 +110,6 @@ pub enum PrimitiveKind {
 pub struct AssetEntry {
     pub name: String,
     pub path: PathBuf,
-    pub kind: ContentKind,
     pub is_directory: bool,
 }
 
@@ -130,6 +129,14 @@ pub struct ViewerState {
     pub show_axes: bool,
     pub show_gizmos: bool,
     pub show_help: bool,
+    pub hierarchy_width: f32,
+    pub inspector_width: f32,
+    pub content_height: f32,
+    pub show_hierarchy: bool,
+    pub show_inspector: bool,
+    pub show_content: bool,
+    pub show_agent: bool,
+    pub show_animation: bool,
     pub sun_enabled: bool,
     pub sun_illuminance: f32,
     pub default_spawn_scale: f32,
@@ -146,12 +153,9 @@ pub struct ViewerState {
 
 impl Default for ViewerState {
     fn default() -> Self {
-        let assets_dir = PathBuf::from("assets");
-        let project_dir = if assets_dir.is_dir() {
-            assets_dir
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        };
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let assets_dir = cwd.join("assets");
+        let project_dir = if assets_dir.is_dir() { assets_dir } else { cwd };
         let mut state = Self {
             source_path: None,
             display_name: String::new(),
@@ -167,6 +171,14 @@ impl Default for ViewerState {
             show_axes: true,
             show_gizmos: true,
             show_help: false,
+            hierarchy_width: 248.0,
+            inspector_width: 293.0,
+            content_height: 282.0,
+            show_hierarchy: true,
+            show_inspector: true,
+            show_content: true,
+            show_agent: false,
+            show_animation: false,
             sun_enabled: true,
             sun_illuminance: 10_000.0,
             default_spawn_scale: 1.0,
@@ -223,7 +235,6 @@ pub fn scan_directory(dir: &Path) -> Vec<AssetEntry> {
         if !path.is_file() && !path.is_dir() {
             continue;
         }
-        let kind = classify_asset_path(&path).unwrap_or(ContentKind::Empty);
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -233,7 +244,6 @@ pub fn scan_directory(dir: &Path) -> Vec<AssetEntry> {
         items.push(AssetEntry {
             name,
             path,
-            kind,
             is_directory,
         });
     }

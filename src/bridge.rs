@@ -12,6 +12,80 @@ use std::{
 #[derive(Resource)]
 pub struct McpInput(Mutex<mpsc::Receiver<Value>>);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Connection {
+    #[default]
+    Disabled,
+    Waiting,
+    Initializing,
+    Connected,
+    Disconnected,
+}
+
+#[derive(Resource, Default)]
+pub struct AgentSession {
+    pub connection: Connection,
+    pub client_name: String,
+    pub client_version: String,
+    pub last_tool: Option<(String, bool)>,
+}
+
+impl AgentSession {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            connection: if enabled {
+                Connection::Waiting
+            } else {
+                Connection::Disabled
+            },
+            ..default()
+        }
+    }
+
+    fn initialize(&mut self, info: &Value) {
+        self.connection = Connection::Initializing;
+        self.client_name = client_label(&info["name"]);
+        self.client_version = client_label(&info["version"]);
+        self.last_tool = None;
+    }
+
+    fn ready(&mut self) {
+        if self.connection == Connection::Initializing {
+            self.connection = Connection::Connected;
+        }
+    }
+
+    fn disconnect(&mut self) {
+        *self = Self {
+            connection: Connection::Disconnected,
+            ..default()
+        };
+    }
+
+    pub fn label(&self) -> &str {
+        match self.connection {
+            Connection::Disabled => "Agent offline",
+            Connection::Waiting => "Waiting for agent",
+            Connection::Initializing => "Connecting agent",
+            Connection::Connected if self.client_name.is_empty() => "MCP client",
+            Connection::Connected => &self.client_name,
+            Connection::Disconnected => "Agent disconnected",
+        }
+    }
+}
+
+fn client_label(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(80)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 pub fn start() -> Option<McpInput> {
     if !std::env::args().any(|arg| arg == "--mcp") {
         return None;
@@ -45,19 +119,44 @@ pub fn process(world: &mut World) {
     let Some(input) = world.get_resource::<McpInput>() else {
         return;
     };
-    let requests: Vec<Value> = input.0.lock().unwrap().try_iter().take(32).collect();
+    let mut requests = Vec::with_capacity(32);
+    let mut disconnected = false;
+    {
+        let receiver = input.0.lock().unwrap();
+        for _ in 0..32 {
+            match receiver.try_recv() {
+                Ok(request) => requests.push(request),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
     for request in requests {
         let Some(id) = request.get("id").cloned() else {
+            if request["method"] == "notifications/initialized" {
+                world.resource_mut::<AgentSession>().ready();
+            }
             continue;
         };
         let result = match request["method"].as_str().unwrap_or("") {
             "initialize" => {
+                world
+                    .resource_mut::<AgentSession>()
+                    .initialize(&request["params"]["clientInfo"]);
                 json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"vorbe","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
             "tools/list" => tools(),
             "tools/call" => {
                 let result = call(world, &request["params"]);
+                let session = &mut *world.resource_mut::<AgentSession>();
+                if session.connection == Connection::Connected {
+                    let name = client_label(&request["params"]["name"]);
+                    session.last_tool = Some((name, result.is_ok()));
+                }
                 match result {
                     Ok(value) => {
                         json!({"content":[{"type":"text","text":value.to_string()}],"isError":false})
@@ -73,6 +172,10 @@ pub fn process(world: &mut World) {
             }
         };
         emit(json!({"jsonrpc":"2.0","id":id,"result":result}));
+    }
+    if disconnected {
+        world.resource_mut::<AgentSession>().disconnect();
+        world.remove_resource::<McpInput>();
     }
 }
 
@@ -204,6 +307,26 @@ mod tests {
         world.insert_resource(ViewerState::default());
         world.insert_resource(ViewSettings::default());
         world
+    }
+
+    #[test]
+    fn agent_status_waits_for_handshake_and_clears_identity_on_disconnect() {
+        let mut session = AgentSession::new(true);
+        assert_eq!(session.label(), "Waiting for agent");
+        session.ready();
+        assert_eq!(session.label(), "Waiting for agent");
+
+        session.initialize(&json!({"name": "Codex", "version": "1.0"}));
+        assert_eq!(session.label(), "Connecting agent");
+        session.ready();
+        assert_eq!(session.label(), "Codex");
+        assert_eq!(session.client_version, "1.0");
+
+        session.last_tool = Some(("inspect_scene".into(), true));
+        session.disconnect();
+        assert_eq!(session.label(), "Agent disconnected");
+        assert!(session.client_name.is_empty());
+        assert!(session.last_tool.is_none());
     }
 
     #[test]
