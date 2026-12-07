@@ -27,7 +27,7 @@ Ao carregar um GLTF, o editor obtém os clipes, nomes e durações e monta um An
 
 ## Assets e documentos
 
-Modelos GLTF/GLB e imagens PNG/JPG/JPEG usam AssetServer. Arquivos de texto e outros formatos são encaminhados ao editor externo. VORBE_EDITOR escolhe o executável. Os caminhos são passados como argumentos diretos, sem interpolação em shell. O explorador navega por pastas e virtualiza as linhas visíveis. A prévia de shaders e partículas ainda requer integração específica.
+Modelos GLTF/GLB e imagens PNG/JPG/JPEG usam AssetServer. Arquivos de texto e outros formatos são encaminhados ao editor externo. VORBE_EDITOR escolhe o executável. Os caminhos são passados como argumentos diretos, sem interpolação em shell. O explorador navega por pastas e virtualiza as linhas visíveis. As cores manuais usam um JSON no diretório de configuração do usuário. A atualização lê as escolhas mais recentes sob um bloqueio e grava um arquivo temporário antes da substituição. A prévia de shaders e partículas ainda requer integração específica.
 
 ## Recursos
 
