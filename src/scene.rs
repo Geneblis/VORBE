@@ -114,6 +114,7 @@ pub enum PrimitiveKind {
     Sphere,
     Plane,
     PointLight,
+    DirectionalLight,
     Empty,
 }
 
@@ -160,6 +161,10 @@ pub struct ViewerState {
     pub project_dir: PathBuf,
     /// The content browser never navigates above this folder.
     pub project_root: PathBuf,
+    pub pending_scene: Option<crate::scene_store::PendingScene>,
+    pub load_status: &'static str,
+    pub disk_conflict: bool,
+    pub unsaved_edits: bool,
     pub scene_modified: Option<std::time::SystemTime>,
     /// Bumped whenever the scene is replaced, so the undo history starts over.
     pub history_epoch: u32,
@@ -205,6 +210,10 @@ impl Default for ViewerState {
             scene_filter: String::new(),
             project_dir: PathBuf::new(),
             project_root: PathBuf::new(),
+            pending_scene: None,
+            load_status: "idle",
+            disk_conflict: false,
+            unsaved_edits: false,
             scene_modified: None,
             history_epoch: 0,
             scanned_assets: Vec::new(),
@@ -408,10 +417,10 @@ pub fn report_scene_load_errors(
 
 pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
     let mut despawned = HashSet::new();
-    if let Some(root) = state.root.take() {
-        if despawned.insert(root) {
-            commands.entity(root).try_despawn();
-        }
+    if let Some(root) = state.root.take()
+        && despawned.insert(root)
+    {
+        commands.entity(root).try_despawn();
     }
     for &entity in editor_entities {
         if despawned.insert(entity) {
@@ -419,6 +428,10 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
         }
     }
     state.source_path = None;
+    state.pending_scene = None;
+    state.load_status = "idle";
+    state.disk_conflict = false;
+    state.unsaved_edits = false;
     state.scene_path = None;
     state.history_epoch = state.history_epoch.wrapping_add(1);
     state.display_name.clear();
@@ -457,7 +470,10 @@ pub fn load_asset(
         .to_string();
     state.source_path = Some(path.clone());
     state.display_name = file_name.clone();
-    if let Some(parent) = path.parent().filter(|parent| parent.starts_with(&state.project_root)) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| parent.starts_with(&state.project_root))
+    {
         state.project_dir = parent.to_path_buf();
         state.refresh_project_assets();
     }
@@ -514,13 +530,18 @@ fn primitive_visual(
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<(Mesh3d, MeshMaterial3d<StandardMaterial>)> {
     let (mesh, color): (Mesh, _) = match kind {
-        PrimitiveKind::Cube => (Cuboid::new(1.0, 1.0, 1.0).into(), Color::srgb(0.45, 0.58, 0.92)),
+        PrimitiveKind::Cube => (
+            Cuboid::new(1.0, 1.0, 1.0).into(),
+            Color::srgb(0.45, 0.58, 0.92),
+        ),
         PrimitiveKind::Sphere => (Sphere::new(0.5).into(), Color::srgb(0.64, 0.44, 0.92)),
         PrimitiveKind::Plane => (
             Plane3d::default().mesh().size(4.0, 4.0).into(),
             Color::srgb(0.24, 0.27, 0.36),
         ),
-        PrimitiveKind::PointLight | PrimitiveKind::Empty => return None,
+        PrimitiveKind::DirectionalLight | PrimitiveKind::PointLight | PrimitiveKind::Empty => {
+            return None;
+        }
     };
     Some((
         Mesh3d(meshes.add(mesh)),
@@ -568,6 +589,19 @@ pub fn spawn_primitive(
 
     let name = Name::new(format!("{kind:?}_{idx}"));
     let entity = match kind {
+        PrimitiveKind::DirectionalLight => commands
+            .spawn((
+                DirectionalLight {
+                    illuminance: 10_000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.6, -0.87, 0.0)),
+                Visibility::default(),
+                name,
+                EditorEntity,
+            ))
+            .id(),
         PrimitiveKind::PointLight => commands
             .spawn((
                 PointLight {
@@ -638,28 +672,25 @@ pub fn focus_selected(state: &mut ViewerState, global_transforms: &Query<&Global
         state.log("Reset 2D view");
         return;
     }
-    if let Some(entity) = state.selected {
-        if let Ok(gt) = global_transforms.get(entity) {
-            state.camera.focus_on(gt.translation(), 2.0);
-            state.log("Focused camera on selected entity");
-            return;
-        }
+    if let Some(entity) = state.selected
+        && let Ok(gt) = global_transforms.get(entity)
+    {
+        state.camera.focus_on(gt.translation(), 2.0);
+        state.log("Focused camera on selected entity");
+        return;
     }
     state.camera.focus_on(Vec3::ZERO, 3.0);
     state.log("Focused camera on origin");
 }
 
+type CameraViews<'w, 's, Active, Other> =
+    Query<'w, 's, (&'static mut Transform, &'static mut Camera), (With<Active>, Without<Other>)>;
+
 pub fn update_editor_cameras(
     time: Res<Time>,
     mut state: ResMut<ViewerState>,
-    mut cameras_3d: Query<
-        (&mut Transform, &mut Camera),
-        (With<EditorCamera3d>, Without<EditorCamera2d>),
-    >,
-    mut cameras_2d: Query<
-        (&mut Transform, &mut Camera),
-        (With<EditorCamera2d>, Without<EditorCamera3d>),
-    >,
+    mut cameras_3d: CameraViews<EditorCamera3d, EditorCamera2d>,
+    mut cameras_2d: CameraViews<EditorCamera2d, EditorCamera3d>,
 ) {
     if state.playing && state.kind == ContentKind::Model3d {
         state.camera.tick_turntable(time.delta_secs());
@@ -779,19 +810,18 @@ pub fn draw_viewport_gizmos(
         gizmos.line(Vec3::ZERO, Vec3::Y * 8.0, Color::srgb(0.28, 0.88, 0.36));
         gizmos.line(Vec3::ZERO, Vec3::Z * 8.0, Color::srgb(0.22, 0.50, 1.0));
     }
-    if state.show_gizmos {
-        if let Some(entity) = state.selected {
-            if let Ok(gt) = global_transforms.get(entity) {
-                let origin = gt.translation();
-                draw_tool_gizmo(
-                    &mut gizmos,
-                    state.tool,
-                    origin,
-                    gizmo_length(state.camera.distance),
-                    state.gizmo_axis,
-                );
-            }
-        }
+    if state.show_gizmos
+        && let Some(entity) = state.selected
+        && let Ok(gt) = global_transforms.get(entity)
+    {
+        let origin = gt.translation();
+        draw_tool_gizmo(
+            &mut gizmos,
+            state.tool,
+            origin,
+            gizmo_length(state.camera.distance),
+            state.gizmo_axis,
+        );
     }
 }
 
@@ -918,7 +948,11 @@ fn draw_tool_gizmo(
             }
         }
         EditorTool::Rotate => {
-            for (axis, color) in [(AxisLock::X, red), (AxisLock::Y, green), (AxisLock::Z, blue)] {
+            for (axis, color) in [
+                (AxisLock::X, red),
+                (AxisLock::Y, green),
+                (AxisLock::Z, blue),
+            ] {
                 let (u, v) = ring_plane(axis);
                 gizmos.linestrip(ring_points(origin, u, v, len * 0.85), color);
             }
@@ -1013,12 +1047,21 @@ mod tests {
         // Flat projection: x right, y up, 100 px per unit; depth ignored.
         let project = |p: Vec3| Some(Vec2::new(p.x, -p.y) * 100.0);
         let hit = |tool, cursor| gizmo_axis_at(tool, Vec3::ZERO, 1.0, cursor, 8.0, project);
-        assert_eq!(hit(EditorTool::Move, Vec2::new(60.0, 3.0)), Some(AxisLock::X));
-        assert_eq!(hit(EditorTool::Move, Vec2::new(2.0, -70.0)), Some(AxisLock::Y));
+        assert_eq!(
+            hit(EditorTool::Move, Vec2::new(60.0, 3.0)),
+            Some(AxisLock::X)
+        );
+        assert_eq!(
+            hit(EditorTool::Move, Vec2::new(2.0, -70.0)),
+            Some(AxisLock::Y)
+        );
         assert_eq!(hit(EditorTool::Move, Vec2::new(50.0, -50.0)), None);
         assert_eq!(hit(EditorTool::Select, Vec2::new(60.0, 0.0)), None);
         // The Z ring (XY plane) is a circle of radius 85 px here.
-        assert_eq!(hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)), Some(AxisLock::Z));
+        assert_eq!(
+            hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)),
+            Some(AxisLock::Z)
+        );
     }
 
     #[test]

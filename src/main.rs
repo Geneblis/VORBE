@@ -76,6 +76,7 @@ fn main() {
                 }),
         )
         .add_plugins(EguiPlugin::default())
+        .add_observer(scene_store::scene_ready)
         .add_systems(Startup, (setup_viewport, open_cli_asset))
         .add_systems(Update, bridge::process)
         .add_systems(
@@ -91,13 +92,11 @@ fn main() {
                 preview::update_animations,
                 preview::update_idle_mode,
                 scene::restore_primitive_visuals,
-                scene_store::reload_changed_scene,
+                scene_store::detect_scene_conflict,
+                scene_store::finish_scene_load,
             ),
         )
-        .add_systems(
-            Update,
-            (history::shortcuts, history::track_changes).chain(),
-        )
+        .add_systems(Update, (history::shortcuts, history::track_changes).chain())
         .add_systems(EguiPrimaryContextPass, editor_ui)
         .run();
 }
@@ -150,7 +149,10 @@ fn open_cli_asset(mut state: ResMut<ViewerState>, mut project: ResMut<project::P
             if let Some(path) = args.next() {
                 match project.open_folder(std::path::Path::new(&path)) {
                     Ok(_) => {
-                        let root = project.root().expect("project was just opened").to_path_buf();
+                        let root = project
+                            .root()
+                            .expect("project was just opened")
+                            .to_path_buf();
                         state.project_dir = root.clone();
                         state.project_root = root;
                         state.refresh_project_assets();
@@ -158,13 +160,13 @@ fn open_cli_asset(mut state: ResMut<ViewerState>, mut project: ResMut<project::P
                     Err(error) => state.log(format!("Cannot open project: {error}")),
                 }
             }
-        } else if arg == "--open" {
-            if let Some(path) = args.next() {
-                let path = std::path::PathBuf::from(path);
-                match path.canonicalize() {
-                    Ok(path) => project.pending_open = Some(path),
-                    Err(error) => state.log(format!("Cannot open asset: {error}")),
-                }
+        } else if arg == "--open"
+            && let Some(path) = args.next()
+        {
+            let path = std::path::PathBuf::from(path);
+            match path.canonicalize() {
+                Ok(path) => project.pending_open = Some(path),
+                Err(error) => state.log(format!("Cannot open asset: {error}")),
             }
         }
     }

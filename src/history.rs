@@ -26,6 +26,8 @@ enum Change {
     Transforms(Vec<(Entity, Transform)>),
     /// Remove an entity (and its children) that was created.
     Despawn(Entity),
+    Visibility(Entity, Visibility),
+    Material(Handle<StandardMaterial>, MaterialValues),
     /// Bring back a removed entity and its children.
     Restore {
         snapshot: DynamicWorld,
@@ -36,6 +38,23 @@ enum Change {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct MaterialValues {
+    color: Color,
+    metallic: f32,
+    roughness: f32,
+}
+
+impl From<&StandardMaterial> for MaterialValues {
+    fn from(material: &StandardMaterial) -> Self {
+        Self {
+            color: material.base_color,
+            metallic: material.metallic,
+            roughness: material.perceptual_roughness,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct History {
     undo: Vec<Change>,
@@ -43,6 +62,8 @@ pub struct History {
     transforms: EntityHashMap<Transform>,
     editor: EntityHashSet,
     epoch: u32,
+    visibility: EntityHashMap<Visibility>,
+    materials: std::collections::HashMap<AssetId<StandardMaterial>, MaterialValues>,
 }
 
 impl History {
@@ -58,21 +79,54 @@ impl History {
     fn scan(&mut self, world: &mut World, record: bool) {
         let (entities, _) = scene_store::scene_entity_ids(world);
         let mut moved = Vec::new();
+        let mut visibility = EntityHashMap::default();
+        let mut materials = std::collections::HashMap::new();
+        for &entity in &entities {
+            if let Some(&value) = world.get::<Visibility>(entity) {
+                visibility.insert(entity, value);
+                if record
+                    && let Some(&previous) = self.visibility.get(&entity)
+                    && previous != value
+                {
+                    self.push(Change::Visibility(entity, previous));
+                    world.resource_mut::<ViewerState>().unsaved_edits = true;
+                }
+            }
+            if let Some(handle) = world.get::<MeshMaterial3d<StandardMaterial>>(entity)
+                && let Some(material) = world
+                    .get_resource::<Assets<StandardMaterial>>()
+                    .and_then(|assets| assets.get(handle.id()))
+            {
+                let value = MaterialValues::from(material);
+                if materials.insert(handle.id(), value).is_none()
+                    && record
+                    && let Some(&previous) = self.materials.get(&handle.id())
+                    && previous != value
+                {
+                    self.push(Change::Material(handle.0.clone(), previous));
+                }
+            }
+        }
+        self.visibility = visibility;
+        self.materials = materials;
         let mut transforms = EntityHashMap::default();
         for entity in entities {
             let Some(&now) = world.get::<Transform>(entity) else {
                 continue;
             };
-            if let Some(&before) = self.transforms.get(&entity) {
-                if before != now {
-                    moved.push((entity, before));
-                }
+            if let Some(&before) = self.transforms.get(&entity)
+                && before != now
+            {
+                moved.push((entity, before));
             }
             transforms.insert(entity, now);
         }
         let mut query = world.query_filtered::<Entity, With<EditorEntity>>();
         let editor: EntityHashSet = query.iter(world).collect();
         if record {
+            if !moved.is_empty() || editor != self.editor {
+                world.resource_mut::<ViewerState>().unsaved_edits = true;
+            }
             if !moved.is_empty() {
                 self.push(Change::Transforms(moved));
             }
@@ -96,7 +150,8 @@ impl History {
         for change in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             match change {
                 Change::Transforms(list) => list.iter_mut().for_each(|(entity, _)| id(entity)),
-                Change::Despawn(entity) => id(entity),
+                Change::Visibility(entity, _) | Change::Despawn(entity) => id(entity),
+                Change::Material(_, _) => {}
                 Change::Restore { parent, .. } => {
                     if let Some(parent) = parent {
                         id(parent);
@@ -166,9 +221,14 @@ fn step(world: &mut World, undo: bool) {
             history.redo.pop()
         };
         let Some(change) = change else {
-            return if undo { "Nothing to undo" } else { "Nothing to redo" };
+            return if undo {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            };
         };
         if let Some(inverse) = apply(world, &mut history, change) {
+            world.resource_mut::<ViewerState>().unsaved_edits = true;
             if undo {
                 history.redo.push(inverse);
             } else {
@@ -221,6 +281,22 @@ fn snapshot(world: &mut World, root: Entity) -> Change {
 
 fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Change> {
     match change {
+        Change::Visibility(entity, value) => {
+            let mut current = world.get_mut::<Visibility>(entity)?;
+            Some(Change::Visibility(
+                entity,
+                std::mem::replace(&mut *current, value),
+            ))
+        }
+        Change::Material(handle, value) => {
+            let mut assets = world.get_resource_mut::<Assets<StandardMaterial>>()?;
+            let mut material = assets.get_mut(&handle)?;
+            let inverse = MaterialValues::from(&*material);
+            material.base_color = value.color;
+            material.metallic = value.metallic;
+            material.perceptual_roughness = value.roughness;
+            Some(Change::Material(handle, inverse))
+        }
         Change::Transforms(list) => {
             let mut inverse = Vec::new();
             for (entity, transform) in list {

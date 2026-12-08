@@ -29,6 +29,43 @@ pub(crate) const MUTED: Color32 = Color32::from_rgb(142, 150, 174);
 const BLUE: Color32 = Color32::from_rgb(79, 132, 255);
 const PURPLE: Color32 = Color32::from_rgb(157, 91, 255);
 
+type EntityComponentFlags<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<Mesh3d>,
+        Has<Sprite>,
+        Has<PointLight>,
+        Has<DirectionalLight>,
+        Has<SpotLight>,
+        Has<Camera>,
+    ),
+>;
+type ModelParts<'w, 's> =
+    Query<'w, 's, (Entity, Option<&'static Name>), (With<Mesh3d>, Without<EditorEntity>)>;
+type SceneHierarchy<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Name>,
+        Option<&'static ChildOf>,
+        Option<&'static Children>,
+    ),
+>;
+type PickableEntities<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static GlobalTransform, Option<&'static Aabb>),
+    Or<(With<Mesh3d>, With<EditorEntity>)>,
+>;
+type ViewportCamera<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Camera, &'static GlobalTransform),
+    (With<EditorCamera3d>, Without<EditorCamera2d>),
+>;
+
 #[derive(SystemParam)]
 pub struct EditorWorld<'w, 's> {
     commands: Commands<'w, 's>,
@@ -55,44 +92,14 @@ pub struct EditorQueries<'w, 's> {
     global_transforms: Query<'w, 's, &'static GlobalTransform>,
     inherited_visibility: Query<'w, 's, &'static InheritedVisibility>,
     visibilities: Query<'w, 's, &'static mut Visibility>,
-    hierarchy_links: Query<
-        'w,
-        's,
-        (
-            Has<Mesh3d>,
-            Has<Sprite>,
-            Has<PointLight>,
-            Has<DirectionalLight>,
-            Has<SpotLight>,
-            Has<Camera>,
-        ),
-    >,
+    hierarchy_links: EntityComponentFlags<'w, 's>,
+    suns: Query<'w, 's, &'static mut DirectionalLight, Without<crate::preview::PreviewSun>>,
     material_handles: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
-    model_parts:
-        Query<'w, 's, (Entity, Option<&'static Name>), (With<Mesh3d>, Without<EditorEntity>)>,
-    hierarchy: Query<
-        'w,
-        's,
-        (
-            Entity,
-            Option<&'static Name>,
-            Option<&'static ChildOf>,
-            Option<&'static Children>,
-        ),
-    >,
+    model_parts: ModelParts<'w, 's>,
+    hierarchy: SceneHierarchy<'w, 's>,
     editor_entities: Query<'w, 's, (Entity, Option<&'static Name>), With<EditorEntity>>,
-    pickables: Query<
-        'w,
-        's,
-        (Entity, &'static GlobalTransform, Option<&'static Aabb>),
-        Or<(With<Mesh3d>, With<EditorEntity>)>,
-    >,
-    camera_3d: Query<
-        'w,
-        's,
-        (&'static mut Camera, &'static GlobalTransform),
-        (With<EditorCamera3d>, Without<EditorCamera2d>),
-    >,
+    pickables: PickableEntities<'w, 's>,
+    camera_3d: ViewportCamera<'w, 's>,
     camera_2d: Query<'w, 's, &'static mut Camera, (With<EditorCamera2d>, Without<EditorCamera3d>)>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
@@ -120,6 +127,15 @@ pub fn editor_ui(
         open_project_item(path, &mut state, &mut world, &queries);
     }
 
+    let save_as = ctx.input_mut(|input| {
+        input.consume_key(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::S,
+        )
+    });
+    if save_as || ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        save_from_editor(&state, &mut world, save_as);
+    }
     let mut viewport_ui = egui::Ui::new(
         ctx.clone(),
         Id::new("vorbe_viewport"),
@@ -226,21 +242,22 @@ fn draw_project_start_screen(
                 if ui
                     .add_sized([220.0, 40.0], egui::Button::new("Create project…"))
                     .clicked()
+                    && let Some(folder) = crate::scene::pick_folder()
                 {
-                    if let Some(folder) = crate::scene::pick_folder() {
-                        select_project(folder, true, state, world, queries);
-                    }
+                    select_project(folder, true, state, world, queries);
                 }
                 ui.add_space(8.0);
                 if ui
                     .add_sized([220.0, 40.0], egui::Button::new("Open project…"))
                     .clicked()
+                    && let Some(folder) = crate::scene::pick_folder()
                 {
-                    if let Some(folder) = crate::scene::pick_folder() {
-                        select_project(folder, false, state, world, queries);
-                    }
+                    select_project(folder, false, state, world, queries);
                 }
                 ui.add_space(18.0);
+                if state.unsaved_edits {
+                    ui.label("Unsaved edits");
+                }
                 ui.label(egui::RichText::new(&state.status).color(MUTED));
             });
         });
@@ -493,21 +510,12 @@ fn draw_top_bar(
                             }
                             ui.close();
                         }
-                        if ui.button("Save scene").clicked() {
-                            let scenes_dir = world.project.scenes_dir();
-                            if let Some(path) = state
-                                .scene_path
-                                .clone()
-                                .or_else(|| pick_scene_destination(scenes_dir.as_deref()))
-                            {
-                                queue_scene_save(&mut world.commands, path);
-                            }
+                        if ui.button("Save scene    Ctrl+S").clicked() {
+                            save_from_editor(state, world, false);
                             ui.close();
                         }
-                        if ui.button("Save scene as…").clicked() {
-                            if let Some(path) = pick_scene_destination(world.project.scenes_dir().as_deref()) {
-                                queue_scene_save(&mut world.commands, path);
-                            }
+                        if ui.button("Save scene as…    Ctrl+Shift+S").clicked() {
+                            save_from_editor(state, world, true);
                             ui.close();
                         }
                         ui.separator();
@@ -551,12 +559,11 @@ fn draw_top_bar(
                             .add_enabled(state.selected.is_some(), egui::Button::new("Reset transform"))
                             .clicked()
                         {
-                            if let Some(entity) = state.selected {
-                                if let Ok(mut t) = queries.transforms.get_mut(entity) {
+                            if let Some(entity) = state.selected
+                                && let Ok(mut t) = queries.transforms.get_mut(entity) {
                                     *t = Transform::default();
                                     state.log("Reset selected transform");
                                 }
-                            }
                             ui.close();
                         }
                         if ui
@@ -833,6 +840,9 @@ fn draw_status_bar(viewport_ui: &mut egui::Ui, state: &ViewerState, world: &Edit
             let fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("\u{e1da}").color(BLUE));
+                if state.unsaved_edits {
+                    ui.label("Unsaved edits");
+                }
                 ui.label(egui::RichText::new(&state.status).color(MUTED).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -914,10 +924,10 @@ fn draw_bottom_panel(
                     return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Open asset…").clicked() {
-                        if let Some(path) = pick_asset(world.project.root()) {
-                            open_project_item(path, state, world, queries);
-                        }
+                    if ui.button("Open asset…").clicked()
+                        && let Some(path) = pick_asset(world.project.root())
+                    {
+                        open_project_item(path, state, world, queries);
                     }
                     ui.menu_button("Import…", |ui| {
                         if ui.button("Files…").clicked() {
@@ -939,7 +949,7 @@ fn draw_bottom_panel(
 
             match state.bottom_tab {
                 BottomTab::Project => {
-                    if let Some(path) = browser.show(ui, state) {
+                    if let Some(path) = browser.show(ui, state, &mut world.documents) {
                         if path.is_dir() {
                             if path.starts_with(&state.project_root) {
                                 state.project_dir = path;
@@ -1034,6 +1044,19 @@ fn draw_bottom_panel(
                 }
             }
         });
+}
+
+fn save_from_editor(state: &ViewerState, world: &mut EditorWorld, save_as: bool) {
+    let path = if save_as {
+        None
+    } else {
+        state.scene_path.clone()
+    };
+    if let Some(path) =
+        path.or_else(|| pick_scene_destination(world.project.scenes_dir().as_deref()))
+    {
+        queue_scene_save(&mut world.commands, path);
+    }
 }
 
 fn pick_scene_destination(start_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
@@ -1153,7 +1176,11 @@ fn draw_lighting_panel(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut E
             ui.horizontal(|ui| {
                 core_icon(ui, "sun", include_bytes!("../assets/icons/sun.png"), warm);
                 ui.heading("Preview sun");
-                ui.checkbox(&mut state.sun_enabled, "Enabled");
+                ui.checkbox(&mut state.sun_enabled, "Studio sun");
+                ui.checkbox(
+                    &mut world.view_settings.prefer_scene_sun,
+                    "Prefer scene sun",
+                );
                 ui.checkbox(&mut world.view_settings.shadows, "Shadows");
             });
             ui.separator();
@@ -1213,9 +1240,13 @@ fn draw_world_panel(ui: &mut egui::Ui, world: &mut EditorWorld) {
                 ui.heading("World bounds");
             });
             ui.add(
+                egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0)
+                    .text("Camera view distance (units)"),
+            );
+            ui.add(
                 egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
                     .logarithmic(true)
-                    .text("Max dimension"),
+                    .text("Size warning threshold (units)"),
             );
             ui.horizontal(|ui| {
                 let measure = ui.button("Measure").clicked();
@@ -1539,6 +1570,7 @@ fn draw_spawn_menu(
         ("Sphere", PrimitiveKind::Sphere),
         ("Plane", PrimitiveKind::Plane),
         ("Point Light", PrimitiveKind::PointLight),
+        ("Scene Sun", PrimitiveKind::DirectionalLight),
         ("Empty", PrimitiveKind::Empty),
     ] {
         if ui.button(label).clicked() {
@@ -1575,24 +1607,34 @@ fn draw_components_tab(
         return;
     };
 
-    if let Ok(material_handle) = queries.material_handles.get(entity) {
-        if let Some(mut material) = world.materials.get_mut(&material_handle.0) {
-            egui::CollapsingHeader::new("Material")
-                .default_open(true)
-                .show(ui, |ui| {
-                    let color = material.base_color.to_srgba();
-                    let mut rgba = [color.red, color.green, color.blue, color.alpha];
-                    if ui.color_edit_button_rgba_unmultiplied(&mut rgba).changed() {
-                        material.base_color = Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-                    }
-                    ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0).text("Metallic"));
-                    ui.add(
-                        egui::Slider::new(&mut material.perceptual_roughness, 0.0..=1.0)
-                            .text("Roughness"),
-                    );
-                    ui.label("Session override · shared material");
-                });
+    if let Ok(mut light) = queries.suns.get_mut(entity) {
+        ui.heading("Scene sun");
+        ui.add(egui::Slider::new(&mut light.illuminance, 0.0..=100_000.0).text("Lux"));
+        ui.checkbox(&mut light.shadow_maps_enabled, "Cast shadows");
+        let color = light.color.to_srgba();
+        let mut rgb = [color.red, color.green, color.blue];
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            light.color = Color::srgb(rgb[0], rgb[1], rgb[2]);
         }
+    }
+    if let Ok(material_handle) = queries.material_handles.get(entity)
+        && let Some(mut material) = world.materials.get_mut(&material_handle.0)
+    {
+        egui::CollapsingHeader::new("Material")
+            .default_open(true)
+            .show(ui, |ui| {
+                let color = material.base_color.to_srgba();
+                let mut rgba = [color.red, color.green, color.blue, color.alpha];
+                if ui.color_edit_button_rgba_unmultiplied(&mut rgba).changed() {
+                    material.base_color = Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+                }
+                ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0).text("Metallic"));
+                ui.add(
+                    egui::Slider::new(&mut material.perceptual_roughness, 0.0..=1.0)
+                        .text("Roughness"),
+                );
+                ui.label("Session override · shared material");
+            });
     }
     if let Ok(mut transform) = queries.transforms.get_mut(entity) {
         egui::CollapsingHeader::new("\u{e0a4}  Transform")
@@ -1833,11 +1875,10 @@ fn draw_central_viewport(
                         egui::Button::new("Open asset…"),
                     )
                     .clicked()
+                    && let Some(path) = pick_asset(world.project.root())
                 {
-                    if let Some(path) = pick_asset(world.project.root()) {
-                        let ids = collect_editor_ids(queries);
-                        load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
-                    }
+                    let ids = collect_editor_ids(queries);
+                    load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
                 }
                 if ui
                     .put(
@@ -1985,23 +2026,21 @@ fn size_scene_cameras(rect: Rect, pixels_per_point: f32, queries: &mut EditorQue
         physical_size: size,
         ..default()
     };
-    if let Ok((mut camera, _)) = queries.camera_3d.single_mut() {
-        if camera
+    if let Ok((mut camera, _)) = queries.camera_3d.single_mut()
+        && camera
             .viewport
             .as_ref()
             .is_none_or(|current| current.physical_position != min || current.physical_size != size)
-        {
-            camera.viewport = Some(viewport.clone());
-        }
+    {
+        camera.viewport = Some(viewport.clone());
     }
-    if let Ok(mut camera) = queries.camera_2d.single_mut() {
-        if camera
+    if let Ok(mut camera) = queries.camera_2d.single_mut()
+        && camera
             .viewport
             .as_ref()
             .is_none_or(|current| current.physical_position != min || current.physical_size != size)
-        {
-            camera.viewport = Some(viewport);
-        }
+    {
+        camera.viewport = Some(viewport);
     }
 }
 
@@ -2120,18 +2159,18 @@ fn handle_viewport_pointer(
             }
             ViewportDrag::Zoom => state.camera.zoom_3d(-d.y * 4.0),
             ViewportDrag::Gizmo => {
-                if let Some(entity) = state.selected {
-                    if let Ok(mut transform) = queries.transforms.get_mut(entity) {
-                        apply_tool_drag(
-                            state.tool,
-                            &mut transform,
-                            d,
-                            state.camera.right(),
-                            state.camera.up(),
-                            state.camera.distance,
-                            state.gizmo_axis,
-                        );
-                    }
+                if let Some(entity) = state.selected
+                    && let Ok(mut transform) = queries.transforms.get_mut(entity)
+                {
+                    apply_tool_drag(
+                        state.tool,
+                        &mut transform,
+                        d,
+                        state.camera.right(),
+                        state.camera.up(),
+                        state.camera.distance,
+                        state.gizmo_axis,
+                    );
                 }
             }
         }
@@ -2150,17 +2189,15 @@ fn handle_viewport_pointer(
     if response.clicked_by(egui::PointerButton::Primary)
         && state.kind != ContentKind::Image2d
         && !on_gizmo
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Ok(window) = queries.window.single()
     {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if let Ok(window) = queries.window.single() {
-                let scale = ui.ctx().pixels_per_point() / window.resolution.scale_factor();
-                pick_entity_at_cursor(
-                    bevy::prelude::Vec2::new(pos.x, pos.y) * scale,
-                    state,
-                    queries,
-                );
-            }
-        }
+        let scale = ui.ctx().pixels_per_point() / window.resolution.scale_factor();
+        pick_entity_at_cursor(
+            bevy::prelude::Vec2::new(pos.x, pos.y) * scale,
+            state,
+            queries,
+        );
     }
 
     let _ = world;
@@ -2175,7 +2212,11 @@ fn gizmo_handle_under_cursor(
     if state.kind != ContentKind::Model3d || !state.show_gizmos {
         return None;
     }
-    let origin = queries.global_transforms.get(state.selected?).ok()?.translation();
+    let origin = queries
+        .global_transforms
+        .get(state.selected?)
+        .ok()?
+        .translation();
     let pointer = response.hover_pos()?;
     let window = queries.window.single().ok()?;
     let (camera, camera_transform) = queries.camera_3d.single().ok()?;
@@ -2212,10 +2253,10 @@ fn pick_entity_at_cursor(
             continue;
         }
         let (min, max) = world_aabb(gt, maybe_aabb);
-        if let Some(t) = ray_aabb_hit(ray.origin, *ray.direction, min, max) {
-            if best_hit.is_none_or(|(_, best_t)| t < best_t) {
-                best_hit = Some((entity, t));
-            }
+        if let Some(t) = ray_aabb_hit(ray.origin, *ray.direction, min, max)
+            && best_hit.is_none_or(|(_, best_t)| t < best_t)
+        {
+            best_hit = Some((entity, t));
         }
     }
 

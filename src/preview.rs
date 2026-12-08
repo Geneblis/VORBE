@@ -12,6 +12,7 @@ pub struct ViewSettings {
     pub azimuth: f32,
     pub elevation: f32,
     pub sun_color: [f32; 3],
+    pub prefer_scene_sun: bool,
     pub shadows: bool,
     pub far: f32,
 }
@@ -22,6 +23,7 @@ impl Default for ViewSettings {
             azimuth: 35.0,
             elevation: 50.0,
             sun_color: [1.0, 0.95, 0.88],
+            prefer_scene_sun: true,
             shadows: false,
             far: 500.0,
         }
@@ -32,14 +34,16 @@ pub fn update_view_settings(
     state: Res<ViewerState>,
     settings: Res<ViewSettings>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform), With<PreviewSun>>,
+    scene_suns: Query<(), (With<DirectionalLight>, Without<PreviewSun>)>,
     mut cameras: Query<&mut Projection, With<EditorCamera3d>>,
 ) {
     for (mut light, mut transform) in &mut sun {
-        light.illuminance = if state.sun_enabled {
-            state.sun_illuminance
-        } else {
-            0.0
-        };
+        light.illuminance =
+            if state.sun_enabled && !(settings.prefer_scene_sun && !scene_suns.is_empty()) {
+                state.sun_illuminance
+            } else {
+                0.0
+            };
         light.color = Color::srgb(
             settings.sun_color[0],
             settings.sun_color[1],
@@ -97,21 +101,66 @@ impl Default for AnimationPreview {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AnimationAssets<'w> {
+    server: Res<'w, AssetServer>,
+    gltfs: Res<'w, Assets<Gltf>>,
+    clips: Res<'w, Assets<AnimationClip>>,
+    graphs: ResMut<'w, Assets<AnimationGraph>>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AnimationEntities<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    model_roots: Query<'w, 's, &'static bevy::world_serialization::WorldAssetRoot>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static mut AnimationPlayer,
+            Option<&'static AnimationGraphHandle>,
+        ),
+    >,
+}
+
 pub fn update_animations(
     mut commands: Commands,
     state: Res<ViewerState>,
     mut preview: ResMut<AnimationPreview>,
-    server: Res<AssetServer>,
-    gltfs: Res<Assets<Gltf>>,
-    clips: Res<Assets<AnimationClip>>,
-    mut graphs: ResMut<Assets<AnimationGraph>>,
-    children: Query<&Children>,
-    mut players: Query<(&mut AnimationPlayer, Option<&AnimationGraphHandle>)>,
+    assets: AnimationAssets,
+    entities: AnimationEntities,
 ) {
+    let AnimationAssets {
+        server,
+        gltfs,
+        clips,
+        mut graphs,
+    } = assets;
+    let AnimationEntities {
+        children,
+        parents,
+        model_roots,
+        mut players,
+    } = entities;
     let source = state
         .root
         .zip(state.source_path.clone())
         .filter(|_| state.kind == ContentKind::Model3d);
+    let source = source.or_else(|| {
+        let root = state.root?;
+        let selected = state.selected.unwrap_or(root);
+        let entity = std::iter::once(selected)
+            .chain(parents.iter_ancestors(selected))
+            .find(|e| model_roots.contains(*e))
+            .or_else(|| {
+                children
+                    .iter_descendants(root)
+                    .find(|e| model_roots.contains(*e))
+            })?;
+        let path = server.get_path(model_roots.get(entity).ok()?.id())?;
+        Some((entity, path.path().to_path_buf()))
+    });
     if source != preview.source {
         *preview = AnimationPreview::default();
         preview.source = source.clone();

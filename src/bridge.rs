@@ -205,7 +205,7 @@ fn tools() -> Value {
             "action":{"enum":["start","status","restore","keep"]},"entity":id,"gravity":number,"floor":number
         }), &["action"]),
         schema("spawn_primitive", "Add a basic entity and return its ID.", json!({
-            "kind":{"enum":["cube","sphere","plane","point_light","empty"]},"translation":xyz
+            "kind":{"enum":["cube","sphere","plane","point_light","directional_light","empty"]},"translation":xyz
         }), &["kind"]),
         schema("history", "Undo or redo the last scene edit.", json!({
             "action":{"enum":["undo","redo"]}
@@ -280,6 +280,12 @@ fn inspect(world: &mut World, args: &Value) -> Result<Value, String> {
         })
         .collect();
     let mut result = json!({"entities":rows,"total":total});
+    if let Some(state) = world.get_resource::<ViewerState>() {
+        result["unsaved_edits"] = json!(state.unsaved_edits);
+        result["scene_path"] = json!(state.scene_path);
+        result["scene_status"] = json!(state.load_status);
+        result["disk_conflict"] = json!(state.disk_conflict);
+    }
     if !full {
         result["fields"] = json!(["entity", "name", "parent"]);
     }
@@ -312,6 +318,29 @@ fn entity_details(world: &World, entity: Entity) -> Value {
         "scale":transform.map(|pose|pose.scale.to_array()),
         "visible":world.get::<Visibility>(entity).map(|value|*value != Visibility::Hidden)
     });
+    if let Ok(components) = world.inspect_entity(entity) {
+        let registry = world
+            .get_resource::<AppTypeRegistry>()
+            .map(|registry| registry.read());
+        let mut types: Vec<_> = components
+            .map(|(_, info)| {
+                info.type_id()
+                    .and_then(|id| registry.as_ref()?.get(id))
+                    .map(|ty| ty.type_info().type_path().to_owned())
+                    .unwrap_or_else(|| info.name().to_string())
+            })
+            .collect();
+        types.sort();
+        result["components"] = json!(types);
+    }
+    if let Some(handle) = world.get::<MeshMaterial3d<StandardMaterial>>(entity)
+        && let Some(material) = world
+            .get_resource::<Assets<StandardMaterial>>()
+            .and_then(|assets| assets.get(&handle.0))
+    {
+        result["material"] =
+            json!({"metallic": material.metallic, "roughness": material.perceptual_roughness});
+    }
     if !issues.is_empty() {
         result["issues"] = json!(issues);
     }
@@ -511,7 +540,7 @@ fn scene_file(world: &mut World, args: &Value) -> Result<Value, String> {
         }
         _ => return Err("Use new, open or save".into()),
     }
-    Ok(json!({"updated":true}))
+    Ok(json!({"updated":true,"scene_status":world.resource::<ViewerState>().load_status}))
 }
 
 pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
@@ -631,10 +660,11 @@ mod tests {
         let result = inspect(&mut world, &json!({"detail":"full"})).unwrap();
         let nodes = result["entities"].as_array().unwrap();
         assert_eq!(nodes.len(), 2);
+        let expected_id = child.to_bits().to_string();
         assert!(
             nodes
                 .iter()
-                .any(|node| node["entity"] == child.to_bits().to_string())
+                .any(|node| node["entity"].as_str() == Some(expected_id.as_str()))
         );
     }
 

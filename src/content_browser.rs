@@ -28,12 +28,18 @@ pub struct ContentBrowser {
     color_directory: PathBuf,
     colors: FolderColors,
     new_folder: Option<String>,
+    create_type: Option<&'static str>,
     notice: Option<(String, bool)>,
     thumbnails: Option<Thumbnails>,
 }
 
 impl ContentBrowser {
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut ViewerState) -> Option<PathBuf> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut ViewerState,
+        documents: &mut crate::documents::Documents,
+    ) -> Option<PathBuf> {
         if self.directory != state.project_dir {
             self.directory.clone_from(&state.project_dir);
             self.color_directory = state
@@ -218,6 +224,7 @@ impl ContentBrowser {
                             .on_hover_text("Create a folder here")
                             .clicked()
                         {
+                            self.create_type = None;
                             self.new_folder = Some(String::new());
                             self.notice = None;
                             focus_new_folder = true;
@@ -237,6 +244,39 @@ impl ContentBrowser {
                 }
                 ui.separator();
 
+                let background = ui.interact(
+                    ui.available_rect_before_wrap(),
+                    ui.id().with("folder background"),
+                    Sense::click(),
+                );
+                background.context_menu(|ui| {
+                    for (label, extension) in [
+                        ("New folder", None),
+                        ("New Bevy scene", Some(".scn.ron")),
+                        ("New text file", Some(".txt")),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.new_folder = Some(String::new());
+                            self.create_type = extension;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Import files here").clicked() {
+                        if let Some(files) = rfd::FileDialog::new().pick_files() {
+                            let report = crate::project::import_items(&files, &state.project_dir);
+                            self.notice = Some((
+                                format!(
+                                    "Imported {} items. {}",
+                                    report.imported,
+                                    report.errors.join(", ")
+                                ),
+                                !report.errors.is_empty(),
+                            ));
+                            created = true;
+                        }
+                        ui.close();
+                    }
+                });
                 let filter = self.filter.trim().to_lowercase();
                 let entries: Vec<_> = state
                     .scanned_assets
@@ -318,6 +358,95 @@ impl ContentBrowser {
                                                 &entry.name,
                                                 &mut open,
                                             );
+                                        }
+                                        if !entry.is_directory {
+                                            response.context_menu(|ui| {
+                                                if ui.button("Open").clicked() {
+                                                    open = Some(entry.path.clone());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Open externally").clicked() {
+                                                    if let Err(error) =
+                                                        documents.open(entry.path.clone())
+                                                    {
+                                                        self.notice = Some((error, true));
+                                                    }
+                                                    ui.close();
+                                                }
+                                                if ui.button("Rename…").clicked() {
+                                                    if let Some(target) = rfd::FileDialog::new()
+                                                        .set_directory(&state.project_dir)
+                                                        .set_file_name(&entry.name)
+                                                        .save_file()
+                                                        && target != entry.path
+                                                        && target.parent() == entry.path.parent()
+                                                    {
+                                                        let result =
+                                                            fs::hard_link(&entry.path, &target)
+                                                                .and_then(|_| {
+                                                                    if let Err(error) =
+                                                                        fs::remove_file(&entry.path)
+                                                                    {
+                                                                        let _ = fs::remove_file(
+                                                                            &target,
+                                                                        );
+                                                                        return Err(error);
+                                                                    }
+                                                                    Ok(())
+                                                                });
+                                                        match result {
+                                                            Ok(()) => {
+                                                                if state.scene_path.as_ref()
+                                                                    == Some(&entry.path)
+                                                                {
+                                                                    state.scene_path =
+                                                                        Some(target.clone());
+                                                                }
+                                                                self.selected = Some(target);
+                                                                created = true;
+                                                            }
+                                                            Err(error) => {
+                                                                self.notice =
+                                                                    Some((error.to_string(), true))
+                                                            }
+                                                        }
+                                                    }
+                                                    ui.close();
+                                                }
+                                                if ui.button("Copy path").clicked() {
+                                                    ui.ctx().copy_text(
+                                                        entry.path.display().to_string(),
+                                                    );
+                                                    ui.close();
+                                                }
+                                                if ui.button("Duplicate").clicked() {
+                                                    let target = entry.path.with_file_name(
+                                                        format!("Copy of {}", entry.name),
+                                                    );
+                                                    let result = fs::File::open(&entry.path)
+                                                        .and_then(|mut input| {
+                                                            let mut output =
+                                                                fs::File::create_new(&target)?;
+                                                            let copy = std::io::copy(
+                                                                &mut input,
+                                                                &mut output,
+                                                            );
+                                                            drop(output);
+                                                            if copy.is_err() {
+                                                                let _ = fs::remove_file(&target);
+                                                            }
+                                                            copy
+                                                        });
+                                                    match result {
+                                                        Ok(_) => created = true,
+                                                        Err(error) => {
+                                                            self.notice =
+                                                                Some((error.to_string(), true))
+                                                        }
+                                                    }
+                                                    ui.close();
+                                                }
+                                            });
                                         }
                                         if response.clicked() {
                                             self.selected = Some(entry.path.clone());
@@ -426,20 +555,18 @@ impl ContentBrowser {
         let mut create = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
-            ui.label("New folder");
+            ui.label(self.create_type.unwrap_or("New folder"));
             let input = ui.add(
                 egui::TextEdit::singleline(name)
                     .id(egui::Id::new("new_folder_name"))
-                    .hint_text("Folder name")
+                    .hint_text("Name")
                     .desired_width(180.0),
             );
             if focus {
                 input.request_focus();
             }
             let valid = valid_folder_name(name.trim());
-            create = ui
-                .add_enabled(valid, egui::Button::new("Create folder"))
-                .clicked()
+            create = ui.add_enabled(valid, egui::Button::new("Create")).clicked()
                 || valid
                     && input.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -454,15 +581,35 @@ impl ContentBrowser {
             self.notice = None;
         } else if create {
             let name = name.trim();
-            match fs::create_dir(directory.join(name)) {
+            let result = match self.create_type {
+                None => fs::create_dir(directory.join(name)),
+                Some(extension) => {
+                    let file_name = if name.ends_with(extension) {
+                        name.to_owned()
+                    } else {
+                        format!("{name}{extension}")
+                    };
+                    let path = directory.join(file_name);
+                    fs::File::create_new(&path).and_then(|mut file| {
+                        if extension == ".scn.ron" {
+                            use std::io::Write;
+                            if let Err(error) = file.write_all(b"(resources: {}, entities: {})") {
+                                drop(file);
+                                let _ = fs::remove_file(path);
+                                return Err(error);
+                            }
+                        }
+                        Ok(())
+                    })
+                }
+            };
+            match result {
                 Ok(()) => {
-                    self.notice = Some((format!("Created folder {name}"), false));
+                    self.notice = Some((format!("Created {name}"), false));
                     self.new_folder = None;
                     return true;
                 }
-                Err(error) => {
-                    self.notice = Some((format!("Could not create folder: {error}"), true))
-                }
+                Err(error) => self.notice = Some((format!("Could not create item: {error}"), true)),
             }
         }
         false
