@@ -74,6 +74,8 @@ Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade 
 
 ## Prévias
 
+![Menu de criação de arquivos e cenas na biblioteca do VORBE](assets/previews/asset-menu.jpg)
+
 **Iluminação.** Ajuste intensidade em lux, direção, cor e sombras do sol. A luz ambiente e três presets ajudam a revisar a leitura das formas.
 
 ![Painel Lighting ajustando o sol e as sombras no viewport](assets/previews/lighting.jpg)
