@@ -5495,6 +5495,7 @@ dependencies = [
  "bevy_egui",
  "image",
  "rfd",
+ "ron",
  "serde",
  "serde_json",
 ]

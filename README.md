@@ -58,6 +58,10 @@ Ao iniciar, escolha **Create project…** ou **Open project…**. O VORBE prepar
 - Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
 - Abra **Lighting** para ajustar o sol, as sombras e a luz ambiente. Use **World** para medir a cena. O menu **Gravity**, na barra superior, abre o teste de queda. **Import** mantém o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.
 
+No painel **Project**, clique com o botão direito no espaço vazio para criar uma cena Bevy, um arquivo de texto ou uma pasta, ou importar arquivos naquele diretório. O menu de um arquivo permite abrir, duplicar, renomear e copiar o caminho.
+
+Use **Scene Sun** no menu de criação para adicionar uma luz direcional que acompanha a cena. **Prefer scene sun** desliga a luz de estúdio quando encontra um sol no projeto. O painel **World** expõe o alcance da câmera em unidades e o limiar de aviso de tamanho. **Frame world** preserva o alcance escolhido.
+
 ## Conexão MCP
 
 No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O agente pode criar cenas, adicionar primitivas, mover, girar e escalar entidades, ajustar o sol e testar a gravidade. A conversa fica no aplicativo cliente.
@@ -95,6 +99,9 @@ A referência de operação é **8–16 GB de RAM**, com objetivo de reduzir o u
 
 | Ação | Controle |
 | --- | --- |
+| Salvar a cena ativa | Ctrl+S |
+| Salvar com outro nome | Ctrl+Shift+S |
+| Desfazer e refazer | Ctrl+Z e Ctrl+Shift+Z |
 | Voar pela cena | Botão direito + WASD, Q e E |
 | Orbitar | Botão do meio + arrastar |
 | Deslocar a câmera | Shift + botão do meio |
