@@ -18,3 +18,12 @@ Este documento acompanha o que já foi implementado e os recursos ainda pendente
 | Recursos | Features selecionadas, sombras desativadas, lista virtualizada, atualização reativa e medição inicial de RAM | Benchmark em GPU, instalação release, orçamento de assets e streaming |
 
 A adaptação mantém a base VORBE. A adoção integral do workspace Renzora envolve o Bevy modificado e o shell Ember daquele projeto, além de funcionalidades além do viewport.
+
+
+## Comportamento de cenas e do histórico
+
+O editor abre o novo mundo depois de validar seus tipos e carregar suas dependências. O MCP expõe o caminho da cena, o estado de abertura e a presença de alterações locais ou externas. Um arquivo alterado em disco pode ser reaberto explicitamente. **Salvar como** permite preservar as edições locais em outro arquivo.
+
+A gravação usa um arquivo temporário no mesmo diretório e substitui o destino após sincronizar os dados. O editor remove caches calculados pelo Bevy e ordena as entidades para manter o diff estável. A raiz auxiliar usada durante a abertura fica fora do arquivo. A forma das primitivas internas é reconstruída a partir de `PrimitiveKind`. Um jogo que as consome precisa registrar esse tipo e reconstruir a malha. Luzes direcionais utilizam o próprio componente Bevy.
+
+O histórico agrupa um arraste em uma operação e acompanha transformações, visibilidade e ajustes de material. O editor captura a subárvore antes de excluir uma entidade e remapeia os identificadores quando a restaura. Edições de material compartilhado afetam as entidades que usam aquele material durante a sessão.
