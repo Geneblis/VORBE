@@ -19,8 +19,9 @@ Um clique com o botão esquerdo (`LMB`) dispara um raio pela câmera ativa (`vie
 
 Quando uma ferramenta de transformação (`Move`, `Rotate` ou `Scale`) está ativa e há uma entidade selecionada:
 
-- Arrastar com `LMB` modifica o `Transform` da entidade conforme a ferramenta ativa.
-- Segurar `X`, `Y` ou `Z` durante o arrasto restringe a transformação exclusivamente ao eixo correspondente.[^4]
+- Passar o cursor sobre uma seta (`Move`, `Scale`) ou um anel (`Rotate`) destaca o eixo em dourado. Arrastar com `LMB` a partir dele altera o `Transform` só nesse eixo, até soltar o botão.
+- Clicar fora das setas e anéis apenas seleciona; não move a entidade.
+- Segurar `X`, `Y` ou `Z` e arrastar com `LMB` em qualquer ponto do viewport também restringe a transformação ao eixo correspondente.[^4]
 
 ## Atalhos de Teclado
 
@@ -36,6 +37,8 @@ Quando um campo de texto da interface está em foco (`egui_wants_keyboard`), os 
 | `G` | 3D | Alternar visibilidade do grid |
 | `Espaço` | 3D | Play / Pause do modo turntable |
 | `Delete` / `Backspace` | 3D / 2D | Excluir entidade selecionada |
+| `Ctrl+Z` | 3D | Desfazer mover, girar, escalar, criar ou excluir entidade (até 100 passos; trocar de cena limpa o histórico) |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | 3D | Refazer |
 | `WASD` / `Setas` | 2D | Mover câmera 2D (pan) |
 
 ## Referências

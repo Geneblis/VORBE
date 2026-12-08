@@ -1,5 +1,6 @@
 use crate::{
     preview::ViewSettings,
+    project::ProjectSession,
     scene::{PrimitiveKind, ViewerState},
     scene_store,
     world_tools::{self, WorldPreview},
@@ -206,7 +207,11 @@ fn tools() -> Value {
         schema("spawn_primitive", "Add a basic entity and return its ID.", json!({
             "kind":{"enum":["cube","sphere","plane","point_light","empty"]},"translation":xyz
         }), &["kind"]),
-        schema("scene_file", "Create a scene or save/open a .vorbe.json in the project folder.", json!({
+        schema("history", "Undo or redo the last scene edit.", json!({
+            "action":{"enum":["undo","redo"]}
+        }), &["action"]),
+        schema("delete_entity", "Delete an entity and its children. Undo restores it.", json!({"entity":id}), &["entity"]),
+        schema("scene_file", "Create a scene or save/open a Bevy .scn.ron scene in the project folder.", json!({
             "action":{"enum":["new","save","open"]},"name":{"type":"string"}
         }), &["action","name"])
     ]})
@@ -491,9 +496,13 @@ fn scene_file(world: &mut World, args: &Value) -> Result<Value, String> {
             let name = if scene_store::is_scene(std::path::Path::new(name)) {
                 name.to_owned()
             } else {
-                format!("{name}.vorbe.json")
+                format!("{name}.scn.ron")
             };
-            let path = world.resource::<ViewerState>().project_dir.join(name);
+            let scenes_dir = world
+                .resource::<ProjectSession>()
+                .scenes_dir()
+                .ok_or("Open a project before saving or opening a scene")?;
+            let path = scenes_dir.join(name);
             if action == "save" {
                 scene_store::save_scene(world, &path)?;
             } else {
@@ -527,6 +536,23 @@ pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
         "set_sun" => apply_sun(world, args)?,
         "gravity_preview" => return gravity(world, args),
         "scene_file" => return scene_file(world, args),
+        "history" => match args["action"].as_str() {
+            Some("undo") => crate::history::undo(world),
+            Some("redo") => crate::history::redo(world),
+            _ => return Err("Use undo or redo".into()),
+        },
+        "delete_entity" => {
+            let entity = entity_arg(world, &args["entity"])?;
+            crate::history::record_delete(world, entity);
+            let mut state = world.resource_mut::<ViewerState>();
+            if state.selected == Some(entity) {
+                state.selected = None;
+            }
+            if state.root == Some(entity) {
+                state.root = None;
+            }
+            world.entity_mut(entity).despawn();
+        }
         "spawn_primitive" => {
             let kind = serde_json::from_value::<PrimitiveKind>(args["kind"].clone())
                 .map_err(|_| "Unknown primitive kind")?;

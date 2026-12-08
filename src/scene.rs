@@ -3,7 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{gltf::GltfAssetLabel, prelude::*, world_serialization::WorldAssetRoot};
+use bevy::{
+    gltf::GltfAssetLabel,
+    prelude::*,
+    world_serialization::{DynamicWorldRoot, WorldAssetRoot},
+};
 
 use crate::camera::{CameraRig, EditorCamera2d, EditorCamera3d};
 
@@ -100,7 +104,10 @@ pub enum RightBottomTab {
     Systems,
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Component, Clone, Copy, PartialEq, Eq, Debug, Reflect, serde::Deserialize, serde::Serialize,
+)]
+#[reflect(Component, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrimitiveKind {
     Cube,
@@ -129,6 +136,8 @@ pub struct ViewerState {
     pub camera: CameraRig,
     pub tool: EditorTool,
     pub drag: ViewportDrag,
+    /// Gizmo handle under the cursor, or the one being dragged. Highlighted and used as the axis lock.
+    pub gizmo_axis: Option<AxisLock>,
     pub playing: bool,
     pub show_grid: bool,
     pub show_axes: bool,
@@ -149,6 +158,11 @@ pub struct ViewerState {
     pub right_bottom_tab: RightBottomTab,
     pub scene_filter: String,
     pub project_dir: PathBuf,
+    /// The content browser never navigates above this folder.
+    pub project_root: PathBuf,
+    pub scene_modified: Option<std::time::SystemTime>,
+    /// Bumped whenever the scene is replaced, so the undo history starts over.
+    pub history_epoch: u32,
     pub scanned_assets: Vec<AssetEntry>,
     pub console_logs: Vec<String>,
     pub console_command: String,
@@ -158,9 +172,6 @@ pub struct ViewerState {
 
 impl Default for ViewerState {
     fn default() -> Self {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let assets_dir = cwd.join("assets");
-        let project_dir = if assets_dir.is_dir() { assets_dir } else { cwd };
         let mut state = Self {
             source_path: None,
             scene_path: None,
@@ -168,10 +179,11 @@ impl Default for ViewerState {
             kind: ContentKind::Empty,
             root: None,
             selected: None,
-            status: "Ready — open an asset or add an entity to begin".into(),
+            status: "Choose or create a project to begin".into(),
             camera: CameraRig::default(),
             tool: EditorTool::Select,
             drag: ViewportDrag::None,
+            gizmo_axis: None,
             playing: false,
             show_grid: true,
             show_axes: true,
@@ -191,9 +203,12 @@ impl Default for ViewerState {
             right_top_tab: RightTopTab::SceneTree,
             right_bottom_tab: RightBottomTab::Components,
             scene_filter: String::new(),
-            project_dir,
+            project_dir: PathBuf::new(),
+            project_root: PathBuf::new(),
+            scene_modified: None,
+            history_epoch: 0,
             scanned_assets: Vec::new(),
-            console_logs: vec!["[VORBE] Ready — open an asset or add an entity to begin".into()],
+            console_logs: vec!["[VORBE] Choose or create a project to begin".into()],
             console_command: String::new(),
             egui_wants_keyboard: false,
             spawn_counter: 0,
@@ -319,19 +334,76 @@ pub fn apply_tool_drag(
     }
 }
 
-pub fn pick_asset() -> Option<PathBuf> {
-    rfd::FileDialog::new()
+pub fn pick_asset(start_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
         .add_filter(
             "VORBE supported assets",
-            &["gltf", "glb", "png", "jpg", "jpeg", "json"],
+            &["gltf", "glb", "png", "jpg", "jpeg", "scn", "scn.ron"],
         )
         .add_filter("3D scenes", &["gltf", "glb"])
         .add_filter("2D images", &["png", "jpg", "jpeg"])
-        .pick_file()
+        .add_filter("Bevy scenes", &["scn", "scn.ron"]);
+    if let Some(start_dir) = start_dir {
+        dialog = dialog.set_directory(start_dir);
+    }
+    dialog.pick_file()
 }
 
 pub fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().pick_folder()
+}
+
+pub fn update_loaded_scene_view(
+    mut state: ResMut<ViewerState>,
+    scene_roots: Query<&DynamicWorldRoot>,
+    children: Query<&Children>,
+    sprites: Query<(), With<Sprite>>,
+    meshes: Query<(), With<Mesh3d>>,
+    mut cameras: Query<&mut Camera>,
+) {
+    let Some(root) = state.root.filter(|root| scene_roots.get(*root).is_ok()) else {
+        return;
+    };
+
+    let mut stack = vec![root];
+    let mut has_sprite = false;
+    let mut has_mesh = false;
+    while let Some(entity) = stack.pop() {
+        if entity != root {
+            has_sprite |= sprites.contains(entity);
+            has_mesh |= meshes.contains(entity);
+            if let Ok(mut camera) = cameras.get_mut(entity) {
+                camera.is_active = false;
+            }
+        }
+        if let Ok(descendants) = children.get(entity) {
+            stack.extend(descendants.iter());
+        }
+    }
+
+    if has_sprite && !has_mesh {
+        state.kind = ContentKind::Image2d;
+    } else if has_mesh {
+        state.kind = ContentKind::Model3d;
+    }
+}
+
+pub fn report_scene_load_errors(
+    mut state: ResMut<ViewerState>,
+    roots: Query<&DynamicWorldRoot>,
+    server: Res<AssetServer>,
+    mut reported: Local<HashSet<AssetId<DynamicWorld>>>,
+) {
+    for root in &roots {
+        let id = root.id();
+        if reported.contains(&id) {
+            continue;
+        }
+        if let Some(bevy::asset::LoadState::Failed(error)) = server.get_load_state(&root.0) {
+            reported.insert(id);
+            state.log(format!("Could not load Bevy scene: {error}"));
+        }
+    }
 }
 
 pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
@@ -348,6 +420,7 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
     }
     state.source_path = None;
     state.scene_path = None;
+    state.history_epoch = state.history_epoch.wrapping_add(1);
     state.display_name.clear();
     state.kind = ContentKind::Empty;
     state.selected = None;
@@ -384,7 +457,7 @@ pub fn load_asset(
         .to_string();
     state.source_path = Some(path.clone());
     state.display_name = file_name.clone();
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|parent| parent.starts_with(&state.project_root)) {
         state.project_dir = parent.to_path_buf();
         state.refresh_project_assets();
     }
@@ -433,6 +506,48 @@ pub fn load_asset(
     }
 }
 
+/// Mesh and material for a primitive. They live only in memory, so a saved scene stores
+/// just the `PrimitiveKind` and [`restore_primitive_visuals`] rebuilds them on load.
+fn primitive_visual(
+    kind: PrimitiveKind,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<(Mesh3d, MeshMaterial3d<StandardMaterial>)> {
+    let (mesh, color): (Mesh, _) = match kind {
+        PrimitiveKind::Cube => (Cuboid::new(1.0, 1.0, 1.0).into(), Color::srgb(0.45, 0.58, 0.92)),
+        PrimitiveKind::Sphere => (Sphere::new(0.5).into(), Color::srgb(0.64, 0.44, 0.92)),
+        PrimitiveKind::Plane => (
+            Plane3d::default().mesh().size(4.0, 4.0).into(),
+            Color::srgb(0.24, 0.27, 0.36),
+        ),
+        PrimitiveKind::PointLight | PrimitiveKind::Empty => return None,
+    };
+    Some((
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: color,
+            ..default()
+        })),
+    ))
+}
+
+/// Rebuilds primitive meshes for entities that came from a scene file.
+pub fn restore_primitive_visuals(
+    mut commands: Commands,
+    added: Query<(Entity, &PrimitiveKind, Option<&Mesh3d>), Added<PrimitiveKind>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (entity, kind, mesh) in &added {
+        if mesh.is_some_and(|mesh| meshes.contains(&mesh.0)) {
+            continue;
+        }
+        if let Some(visual) = primitive_visual(*kind, &mut meshes, &mut materials) {
+            commands.entity(entity).insert(visual);
+        }
+    }
+}
+
 pub fn spawn_primitive(
     kind: PrimitiveKind,
     state: &mut ViewerState,
@@ -451,46 +566,8 @@ pub fn spawn_primitive(
     let spawn_pos = state.camera.target;
     let scale = Vec3::splat(state.default_spawn_scale);
 
+    let name = Name::new(format!("{kind:?}_{idx}"));
     let entity = match kind {
-        PrimitiveKind::Cube => commands
-            .spawn((
-                Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.45, 0.58, 0.92),
-                    ..default()
-                })),
-                Transform::from_translation(spawn_pos).with_scale(scale),
-                Visibility::default(),
-                Name::new(format!("Cube_{idx}")),
-                EditorEntity,
-            ))
-            .id(),
-        PrimitiveKind::Sphere => commands
-            .spawn((
-                Mesh3d(meshes.add(Sphere::new(0.5))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.64, 0.44, 0.92),
-                    ..default()
-                })),
-                Transform::from_translation(spawn_pos).with_scale(scale),
-                Visibility::default(),
-                Name::new(format!("Sphere_{idx}")),
-                EditorEntity,
-            ))
-            .id(),
-        PrimitiveKind::Plane => commands
-            .spawn((
-                Mesh3d(meshes.add(Plane3d::default().mesh().size(4.0, 4.0))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.24, 0.27, 0.36),
-                    ..default()
-                })),
-                Transform::from_translation(spawn_pos).with_scale(scale),
-                Visibility::default(),
-                Name::new(format!("Plane_{idx}")),
-                EditorEntity,
-            ))
-            .id(),
         PrimitiveKind::PointLight => commands
             .spawn((
                 PointLight {
@@ -500,7 +577,7 @@ pub fn spawn_primitive(
                 },
                 Transform::from_translation(spawn_pos + Vec3::Y * 1.5),
                 Visibility::default(),
-                Name::new(format!("PointLight_{idx}")),
+                name,
                 EditorEntity,
             ))
             .id(),
@@ -508,10 +585,22 @@ pub fn spawn_primitive(
             .spawn((
                 Transform::from_translation(spawn_pos),
                 Visibility::default(),
-                Name::new(format!("Empty_{idx}")),
+                name,
                 EditorEntity,
             ))
             .id(),
+        _ => {
+            let mut entity = commands.spawn((
+                Transform::from_translation(spawn_pos).with_scale(scale),
+                Visibility::default(),
+                name,
+                EditorEntity,
+            ));
+            if let Some(visual) = primitive_visual(kind, meshes, materials) {
+                entity.insert(visual);
+            }
+            entity.id()
+        }
     };
 
     commands.entity(entity).insert(kind);
@@ -694,18 +783,97 @@ pub fn draw_viewport_gizmos(
         if let Some(entity) = state.selected {
             if let Ok(gt) = global_transforms.get(entity) {
                 let origin = gt.translation();
-                let len = (state.camera.distance * 0.14).clamp(0.4, 6.0);
-                draw_tool_gizmo(&mut gizmos, state.tool, origin, len);
+                draw_tool_gizmo(
+                    &mut gizmos,
+                    state.tool,
+                    origin,
+                    gizmo_length(state.camera.distance),
+                    state.gizmo_axis,
+                );
             }
         }
     }
 }
 
-fn draw_tool_gizmo(gizmos: &mut Gizmos, tool: EditorTool, origin: Vec3, len: f32) {
-    let red = Color::srgb(1.0, 0.25, 0.30);
-    let green = Color::srgb(0.28, 0.90, 0.38);
-    let blue = Color::srgb(0.28, 0.56, 1.0);
+pub fn gizmo_length(camera_distance: f32) -> f32 {
+    (camera_distance * 0.14).clamp(0.4, 6.0)
+}
+
+/// Rotation ring plane for each axis: the ring around X lies in the YZ plane, and so on.
+fn ring_plane(axis: AxisLock) -> (Vec3, Vec3) {
+    match axis {
+        AxisLock::X => (Vec3::Y, Vec3::Z),
+        AxisLock::Y => (Vec3::X, Vec3::Z),
+        AxisLock::Z => (Vec3::X, Vec3::Y),
+    }
+}
+
+const RING_SEGMENTS: usize = 32;
+
+fn ring_points(center: Vec3, u: Vec3, v: Vec3, radius: f32) -> impl Iterator<Item = Vec3> {
+    let step = std::f32::consts::TAU / RING_SEGMENTS as f32;
+    (0..=RING_SEGMENTS).map(move |i| {
+        let angle = i as f32 * step;
+        center + (u * angle.cos() + v * angle.sin()) * radius
+    })
+}
+
+/// Finds the transform handle under `cursor`. `project` maps world points to the same
+/// screen space as `cursor`; `radius` is the pick tolerance in that space.
+pub fn gizmo_axis_at(
+    tool: EditorTool,
+    origin: Vec3,
+    len: f32,
+    cursor: Vec2,
+    radius: f32,
+    project: impl Fn(Vec3) -> Option<Vec2>,
+) -> Option<AxisLock> {
+    let mut best: Option<(AxisLock, f32)> = None;
+    for axis in [AxisLock::X, AxisLock::Y, AxisLock::Z] {
+        let points: Vec<Vec3> = match tool {
+            EditorTool::Select => return None,
+            EditorTool::Move | EditorTool::Scale => vec![origin, origin + axis.unit_vec() * len],
+            EditorTool::Rotate => {
+                let (u, v) = ring_plane(axis);
+                ring_points(origin, u, v, len * 0.85).collect()
+            }
+        };
+        let screen: Option<Vec<Vec2>> = points.into_iter().map(&project).collect();
+        let Some(screen) = screen else {
+            continue;
+        };
+        for pair in screen.windows(2) {
+            let distance = distance_to_segment(cursor, pair[0], pair[1]);
+            if distance <= radius && best.is_none_or(|(_, best)| distance < best) {
+                best = Some((axis, distance));
+            }
+        }
+    }
+    best.map(|(axis, _)| axis)
+}
+
+fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_squared() > f32::EPSILON {
+        ((point - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    point.distance(a + ab * t)
+}
+
+fn draw_tool_gizmo(
+    gizmos: &mut Gizmos,
+    tool: EditorTool,
+    origin: Vec3,
+    len: f32,
+    active: Option<AxisLock>,
+) {
     let gold = Color::srgb(1.0, 0.82, 0.28);
+    let pick = |axis: AxisLock, color: Color| if active == Some(axis) { gold } else { color };
+    let red = pick(AxisLock::X, Color::srgb(1.0, 0.25, 0.30));
+    let green = pick(AxisLock::Y, Color::srgb(0.28, 0.90, 0.38));
+    let blue = pick(AxisLock::Z, Color::srgb(0.28, 0.56, 1.0));
 
     match tool {
         EditorTool::Select => {
@@ -750,10 +918,10 @@ fn draw_tool_gizmo(gizmos: &mut Gizmos, tool: EditorTool, origin: Vec3, len: f32
             }
         }
         EditorTool::Rotate => {
-            let r = len * 0.85;
-            draw_ring(gizmos, origin, Vec3::Y, Vec3::Z, r, red);
-            draw_ring(gizmos, origin, Vec3::X, Vec3::Z, r, green);
-            draw_ring(gizmos, origin, Vec3::X, Vec3::Y, r, blue);
+            for (axis, color) in [(AxisLock::X, red), (AxisLock::Y, green), (AxisLock::Z, blue)] {
+                let (u, v) = ring_plane(axis);
+                gizmos.linestrip(ring_points(origin, u, v, len * 0.85), color);
+            }
         }
         EditorTool::Scale => {
             let cap = len * 0.08;
@@ -768,18 +936,6 @@ fn draw_tool_gizmo(gizmos: &mut Gizmos, tool: EditorTool, origin: Vec3, len: f32
                 gizmos.line(end - p2 * cap, end + p2 * cap, color);
             }
         }
-    }
-}
-
-fn draw_ring(gizmos: &mut Gizmos, center: Vec3, u: Vec3, v: Vec3, radius: f32, color: Color) {
-    let segments = 32;
-    let step = std::f32::consts::TAU / segments as f32;
-    for i in 0..segments {
-        let a0 = i as f32 * step;
-        let a1 = (i + 1) as f32 * step;
-        let p0 = center + (u * a0.cos() + v * a0.sin()) * radius;
-        let p1 = center + (u * a1.cos() + v * a1.sin()) * radius;
-        gizmos.line(p0, p1, color);
     }
 }
 
@@ -850,6 +1006,19 @@ mod tests {
         assert!(t.scale.x >= 0.01);
         assert!(t.scale.y >= 0.01);
         assert!(t.scale.z >= 0.01);
+    }
+
+    #[test]
+    fn gizmo_hit_test_picks_the_handle_under_the_cursor() {
+        // Flat projection: x right, y up, 100 px per unit; depth ignored.
+        let project = |p: Vec3| Some(Vec2::new(p.x, -p.y) * 100.0);
+        let hit = |tool, cursor| gizmo_axis_at(tool, Vec3::ZERO, 1.0, cursor, 8.0, project);
+        assert_eq!(hit(EditorTool::Move, Vec2::new(60.0, 3.0)), Some(AxisLock::X));
+        assert_eq!(hit(EditorTool::Move, Vec2::new(2.0, -70.0)), Some(AxisLock::Y));
+        assert_eq!(hit(EditorTool::Move, Vec2::new(50.0, -50.0)), None);
+        assert_eq!(hit(EditorTool::Select, Vec2::new(60.0, 0.0)), None);
+        // The Z ring (XY plane) is a circle of radius 85 px here.
+        assert_eq!(hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)), Some(AxisLock::Z));
     }
 
     #[test]

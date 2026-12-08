@@ -138,7 +138,7 @@ impl ContentBrowser {
                     let parent = state
                         .project_dir
                         .parent()
-                        .filter(|path| !path.as_os_str().is_empty());
+                        .filter(|path| path.starts_with(&state.project_root));
                     if icon_button(ui, "\u{e08e}", "Up one folder", parent.is_some(), false)
                         .clicked()
                     {
@@ -150,7 +150,7 @@ impl ContentBrowser {
                     let mut crumbs: Vec<_> = state
                         .project_dir
                         .ancestors()
-                        .filter(|path| !path.as_os_str().is_empty())
+                        .filter(|path| path.starts_with(&state.project_root))
                         .take(visible_crumbs)
                         .collect();
                     crumbs.reverse();
@@ -499,6 +499,13 @@ impl AssetStyle {
                 label: "Folder",
             };
         }
+        if crate::scene_store::is_scene(&entry.path) {
+            return Self {
+                icon: "\u{e8c2}",
+                color: Color32::from_rgb(115, 191, 242),
+                label: "Bevy scene",
+            };
+        }
         let (icon, color, label) = {
             let extension = entry
                 .path
@@ -507,9 +514,6 @@ impl AssetStyle {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             match extension.as_str() {
-                "json" if crate::scene_store::is_scene(&entry.path) => {
-                    ("\u{e8c2}", (115, 191, 242), "VORBE scene")
-                }
                 "glb" | "gltf" | "fbx" | "obj" | "rvg" => ("\u{e1da}", (255, 170, 100), "Model"),
                 "png" | "jpg" | "jpeg" | "webp" | "svg" | "dds" | "ktx2" | "hdr" => {
                     ("\u{e2ca}", (150, 210, 120), "Texture")
@@ -520,7 +524,7 @@ impl AssetStyle {
                 }
                 "rs" => ("\u{e1bc}", (230, 140, 90), "Rust"),
                 "lua" | "py" | "js" | "ts" => ("\u{e1bc}", (120, 170, 255), "Script"),
-                "scene" | "scn" | "bsn" | "ron" => ("\u{e8c2}", (115, 191, 242), "Scene"),
+                "scene" | "bsn" | "scn" => ("\u{e8c2}", (115, 191, 242), "Scene"),
                 "anim" => ("\u{e730}", (90, 215, 205), "Animation"),
                 "animsm" => ("\u{e67c}", (90, 215, 205), "State machine"),
                 "particle" => ("\u{e6a2}", (230, 160, 90), "Particle"),

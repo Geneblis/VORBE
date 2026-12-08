@@ -1,6 +1,6 @@
 # MCP do VORBE
 
-O cliente MCP inicia o VORBE em uma sessão gráfica. Use o caminho absoluto do binário. O argumento opcional `--open` abre um GLTF/GLB, imagem ou documento `.vorbe.json`.
+O cliente MCP inicia o VORBE em uma sessão gráfica. Use o caminho absoluto do binário. O argumento opcional `--open` abre um GLTF/GLB, imagem ou cena serializada do Bevy (`.scn` / `.scn.ron`). Na inicialização, selecione a pasta do projeto.
 
 ```json
 {
@@ -25,7 +25,9 @@ O transporte stdio usa JSON-RPC por linha. Stdout é reservado ao protocolo e os
 | `set_sun` | Atualize qualquer combinação de `azimuth`, `elevation`, `lux`, `color` RGB 0–1, `enabled` e `shadows` |
 | `inspect_world` | `max_size` em unidades do Bevy e `fit` opcionais. Retorna os limites dos meshes e indica se a maior dimensão excede a meta |
 | `gravity_preview` | `action` entre `start`, `status`, `restore` e `keep`. No início, `entity`, `gravity` e `floor` são opcionais |
-| `scene_file` | `action` entre `new`, `open` e `save`, com `name`. Abrir e salvar usam um arquivo `.vorbe.json` na pasta atual do explorador |
+| `history` | `action` entre `undo` e `redo`. Usa o mesmo histórico do `Ctrl+Z` |
+| `delete_entity` | `entity`. Remove a entidade e seus filhos; `history` com `undo` a restaura |
+| `scene_file` | `action` entre `new`, `open` e `save`, com `name`. Abrir e salvar usam cenas Bevy `.scn.ron` na pasta `scenes/` do projeto |
 
 ## Consultas enxutas
 

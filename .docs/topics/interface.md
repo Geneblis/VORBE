@@ -33,7 +33,7 @@ O estado da conexão combina texto e ícone. As cores de pasta acompanham nomes,
 
 ## Prévias de cena
 
-No menu File, use New scene, Save scene e Open scene or asset. O documento .vorbe.json contém primitivas, pose do asset de origem, iluminação e configurações de mundo. A seção World mede o tamanho ocupado pelos meshes. Max dimension é uma referência usada no aviso do painel. Frame world ajusta o alvo e a distância da câmera de acordo com a medida.
+Ao iniciar, crie ou abra uma pasta de projeto. O VORBE prepara `assets/` e `scenes/`; no navegador Project, **Import…** copia arquivos ou pastas para `assets/` sem sobrescrever itens. No menu File, **New scene**, **Save scene** e **Open scene or asset…** trabalham com cenas serializadas do Bevy (`.scn` / `.scn.ron`), modelos GLTF/GLB e imagens. Cenas Rust não são executadas pelo VORBE; componentes customizados precisam estar registrados e disponíveis no editor. A seção World mede o tamanho ocupado pelos meshes. Max dimension é uma referência usada no aviso do painel. Frame world ajusta o alvo e a distância da câmera de acordo com a medida.
 
 Use X, Y e Z no gizmo para alternar as vistas Right, Top e Front. Perspective recupera a orientação inicial. Ao selecionar um objeto 3D, use W para translação, E para rotação ou R para escala. O eixo verde Y permite mover para cima e para baixo quando travado com Y.
 

@@ -26,13 +26,13 @@ O **VORBE — My Very Own Rust Bevy Engine** é um visualizador nativo para insp
 | --- | --- |
 | Viewport | Abrir GLTF/GLB e imagens. Selecionar, mover, girar e escalar entidades. Reproduzir clipes GLTF e ajustar a luz solar da prévia |
 | Hierarquia e inspetor | Expandir entidades filhas e componentes vinculados, criar filhos pelo menu de contexto, conferir a visibilidade herdada e inspecionar transformações e materiais |
-| Content | Navegar por pastas, alternar grade e lista, buscar arquivos, criar pastas e personalizar suas cores. O duplo clique abre modelos e imagens no viewport e encaminha os demais ao editor externo |
+| Project | Abrir ou criar uma pasta de projeto, importar arquivos e pastas para `assets/`, navegar pelo conteúdo e abrir cenas Bevy, modelos e imagens |
 | Agents | Conferir o cliente conectado, sua versão e o resultado da última ferramenta MCP na aba ao lado do Console |
 | Mundo e iluminação | Medir as dimensões dos meshes, enquadrar o mundo, configurar luz solar e ambiente e testar uma queda sobre um plano |
-| Cenas VORBE | Criar, salvar e reabrir uma cena com primitivas, um asset de origem e configurações de prévia |
+| Cenas Bevy | Abrir e salvar mundos serializados pelo Bevy em `.scn` ou `.scn.ron` |
 | Layout | Redimensionar e recolher os painéis. A reprodução fica no canto superior direito |
 
-A opção **Save scene** grava as primitivas, o asset de origem, as poses das raízes e os parâmetros de luz e mundo. Materiais e ajustes em nós internos de um GLTF ficam na sessão atual. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
+Ao iniciar, escolha **Create project…** ou **Open project…**. O VORBE prepara `assets/` e `scenes/`; **Import…** copia arquivos ou pastas para `assets/` sem substituir itens existentes. Cenas são mundos serializados nativamente pelo Bevy (`.scn` / `.scn.ron`), não código Rust. Tipos de componentes definidos pelo projeto precisam estar registrados e disponíveis no VORBE para serem carregados. A tabela de implementação acompanha os recursos disponíveis e o que ainda falta no explorador e no viewport. [Tabela de implementação](.docs/implementation-status.md)
 
 ## Começar
 
@@ -44,16 +44,16 @@ A opção **Save scene** grava as primitivas, o asset de origem, as poses das ra
    cd VORBE
    ```
 
-3. Compile e abra um modelo.
+3. Compile e inicie o VORBE; na tela inicial, escolha ou crie a pasta do projeto.
 
    ```sh
    cargo build --locked
-   cargo run --locked -- --open /caminho/absoluto/modelo.glb
+   cargo run --locked
    ```
 
 ### Dicas de uso
 
-- Abra a pasta do projeto em **Folder…**. Use as setas do caminho para subir, a busca para filtrar e o ícone de pasta com sinal de adição para criar uma pasta.
+- Escolha a pasta do projeto na tela inicial. Use **Import…** para copiar assets e pastas para `assets/`; as setas do caminho navegam pelas pastas e o ícone de pasta com sinal de adição cria uma pasta.
 - Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
 - Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
 - Abra **Lighting** para ajustar o sol, as sombras e a luz ambiente. Use **World** para medir a cena. O menu **Gravity**, na barra superior, abre o teste de queda. **Import** mantém o alcance da câmera. O ícone de filme abre a seleção e a linha do tempo dos clipes.

@@ -41,6 +41,7 @@ pub struct EditorWorld<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     agent: Res<'w, AgentSession>,
     documents: ResMut<'w, crate::documents::Documents>,
+    project: ResMut<'w, crate::project::ProjectSession>,
     preview: ResMut<'w, crate::preview::AnimationPreview>,
     view_settings: ResMut<'w, crate::preview::ViewSettings>,
     world_preview: ResMut<'w, WorldPreview>,
@@ -110,6 +111,14 @@ pub fn editor_ui(
         *styled = true;
     }
     state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
+
+    if world.project.root().is_none() {
+        draw_project_start_screen(ctx, &mut state, &mut world, &mut queries);
+        return Ok(());
+    }
+    if let Some(path) = world.project.pending_open.take() {
+        open_project_item(path, &mut state, &mut world, &queries);
+    }
 
     let mut viewport_ui = egui::Ui::new(
         ctx.clone(),
@@ -188,6 +197,82 @@ pub fn editor_ui(
     draw_help_window(ctx, &mut state);
 
     Ok(())
+}
+
+fn draw_project_start_screen(
+    ctx: &egui::Context,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &mut EditorQueries,
+) {
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        Id::new("vorbe_start"),
+        egui::UiBuilder::new()
+            .layer_id(LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(BG))
+        .show(&mut root, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.2).max(28.0));
+                ui.label(egui::RichText::new("VORBE").size(34.0).strong().color(TEXT));
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Create or open a Bevy project to begin.").color(MUTED),
+                );
+                ui.add_space(28.0);
+                if ui
+                    .add_sized([220.0, 40.0], egui::Button::new("Create project…"))
+                    .clicked()
+                {
+                    if let Some(folder) = crate::scene::pick_folder() {
+                        select_project(folder, true, state, world, queries);
+                    }
+                }
+                ui.add_space(8.0);
+                if ui
+                    .add_sized([220.0, 40.0], egui::Button::new("Open project…"))
+                    .clicked()
+                {
+                    if let Some(folder) = crate::scene::pick_folder() {
+                        select_project(folder, false, state, world, queries);
+                    }
+                }
+                ui.add_space(18.0);
+                ui.label(egui::RichText::new(&state.status).color(MUTED));
+            });
+        });
+}
+
+fn select_project(
+    folder: std::path::PathBuf,
+    creating: bool,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &EditorQueries,
+) {
+    let had_project = world.project.root().is_some();
+    match world.project.open_folder(&folder) {
+        Ok(_) => {
+            if had_project {
+                let ids = collect_editor_ids(queries);
+                clear_scene(state, &mut world.commands, &ids);
+            }
+            let root = world.project.root().expect("project was just opened");
+            state.project_root = root.to_path_buf();
+            state.project_dir = root.to_path_buf();
+            state.refresh_project_assets();
+            let action = if creating {
+                "Created project"
+            } else {
+                "Opened project"
+            };
+            state.log(format!("{action}: {}", root.display()));
+        }
+        Err(error) => state.log(format!("Cannot open project: {error}")),
+    }
 }
 
 const DIVIDER_SIZE: f32 = 8.0;
@@ -391,19 +476,36 @@ fn draw_top_bar(
                             ui.close();
                         }
                         if ui.button("Open scene or asset…").clicked() {
-                            if let Some(path) = pick_asset() {
+                            if let Some(path) = pick_asset(world.project.root()) {
                                 open_project_item(path, state, world, queries);
                             }
                             ui.close();
                         }
+                        if ui.button("Create project…").clicked() {
+                            if let Some(folder) = pick_folder() {
+                                select_project(folder, true, state, world, queries);
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Open project…").clicked() {
+                            if let Some(folder) = pick_folder() {
+                                select_project(folder, false, state, world, queries);
+                            }
+                            ui.close();
+                        }
                         if ui.button("Save scene").clicked() {
-                            if let Some(path) = state.scene_path.clone().or_else(pick_scene_destination) {
+                            let scenes_dir = world.project.scenes_dir();
+                            if let Some(path) = state
+                                .scene_path
+                                .clone()
+                                .or_else(|| pick_scene_destination(scenes_dir.as_deref()))
+                            {
                                 queue_scene_save(&mut world.commands, path);
                             }
                             ui.close();
                         }
                         if ui.button("Save scene as…").clicked() {
-                            if let Some(path) = pick_scene_destination() {
+                            if let Some(path) = pick_scene_destination(world.project.scenes_dir().as_deref()) {
                                 queue_scene_save(&mut world.commands, path);
                             }
                             ui.close();
@@ -432,6 +534,15 @@ fn draw_top_bar(
                     });
 
                     ui.menu_button("Edit", |ui| {
+                        if ui.button("Undo    Ctrl+Z").clicked() {
+                            world.commands.queue(crate::history::undo);
+                            ui.close();
+                        }
+                        if ui.button("Redo    Ctrl+Y").clicked() {
+                            world.commands.queue(crate::history::redo);
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("Focus selected (F)").clicked() {
                             focus_selected(state, &queries.global_transforms);
                             ui.close();
@@ -496,12 +607,18 @@ fn draw_top_bar(
                     });
 
                     ui.menu_button("\u{e24a} Content", |ui| {
-                        if ui.button("Open assets folder…").clicked() {
+                        if ui.button("Open project…").clicked() {
                             if let Some(folder) = pick_folder() {
-                                state.project_dir = folder.clone();
-                                state.refresh_project_assets();
-                                state.log(format!("Project folder: {}", folder.display()));
+                                select_project(folder, false, state, world, queries);
                             }
+                            ui.close();
+                        }
+                        if ui.button("Import files…").clicked() {
+                            import_project_assets(state, world, false);
+                            ui.close();
+                        }
+                        if ui.button("Import folder…").clicked() {
+                            import_project_assets(state, world, true);
                             ui.close();
                         }
                         if ui.button("Refresh folder").clicked() {
@@ -798,20 +915,23 @@ fn draw_bottom_panel(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Open asset…").clicked() {
-                        if let Some(path) = pick_asset() {
+                        if let Some(path) = pick_asset(world.project.root()) {
                             open_project_item(path, state, world, queries);
                         }
                     }
+                    ui.menu_button("Import…", |ui| {
+                        if ui.button("Files…").clicked() {
+                            import_project_assets(state, world, false);
+                            ui.close();
+                        }
+                        if ui.button("Folder…").clicked() {
+                            import_project_assets(state, world, true);
+                            ui.close();
+                        }
+                    });
                     if ui.button("Refresh").clicked() {
                         state.refresh_project_assets();
                         state.log(format!("Refreshed: {} assets", state.scanned_assets.len()));
-                    }
-                    if ui.button("Folder…").clicked() {
-                        if let Some(folder) = pick_folder() {
-                            state.project_dir = folder.clone();
-                            state.refresh_project_assets();
-                            state.log(format!("Folder: {}", folder.display()));
-                        }
                     }
                 });
             });
@@ -821,8 +941,10 @@ fn draw_bottom_panel(
                 BottomTab::Project => {
                     if let Some(path) = browser.show(ui, state) {
                         if path.is_dir() {
-                            state.project_dir = path;
-                            state.refresh_project_assets();
+                            if path.starts_with(&state.project_root) {
+                                state.project_dir = path;
+                                state.refresh_project_assets();
+                            }
                         } else {
                             open_project_item(path, state, world, queries);
                         }
@@ -914,18 +1036,43 @@ fn draw_bottom_panel(
         });
 }
 
-fn pick_scene_destination() -> Option<std::path::PathBuf> {
+fn pick_scene_destination(start_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let mut path = rfd::FileDialog::new()
-        .set_file_name("Untitled.vorbe.json")
-        .add_filter("VORBE scene", &["json"])
-        .save_file()?;
+        .set_file_name("Untitled.scn.ron")
+        .add_filter("Bevy scene", &["scn", "scn.ron"]);
+    if let Some(start_dir) = start_dir {
+        path = path.set_directory(start_dir);
+    }
+    let mut path = path.save_file()?;
     if !scene_store::is_scene(&path) {
-        path.set_file_name(format!(
-            "{}.vorbe.json",
-            path.file_stem()?.to_string_lossy()
-        ));
+        path.set_file_name(format!("{}.scn.ron", path.file_stem()?.to_string_lossy()));
     }
     Some(path)
+}
+
+fn import_project_assets(state: &mut ViewerState, world: &mut EditorWorld, folders: bool) {
+    let Some(assets_dir) = world.project.assets_dir() else {
+        state.log("Open a project before importing assets");
+        return;
+    };
+    // rfd only offers a mixed file/folder picker on macOS.
+    let dialog = rfd::FileDialog::new();
+    let picked = if folders {
+        dialog.pick_folders()
+    } else {
+        dialog.pick_files()
+    };
+    let Some(items) = picked else {
+        return;
+    };
+    let report = crate::project::import_items(&items, &assets_dir);
+    state.refresh_project_assets();
+    if report.imported > 0 {
+        state.log(format!("Imported {} asset item(s)", report.imported));
+    }
+    for error in report.errors {
+        state.log(format!("Asset import failed: {error}"));
+    }
 }
 
 fn queue_scene_save(commands: &mut Commands, path: std::path::PathBuf) {
@@ -1673,7 +1820,7 @@ fn draw_central_viewport(
                 painter.text(
                     center - Vec2::new(0.0, 4.0),
                     egui::Align2::CENTER_CENTER,
-                    "Open a GLTF / GLB scene, 2D image, or spawn a primitive to begin",
+                    "Open a Bevy scene, GLTF / GLB model, 2D image, or spawn an entity",
                     egui::FontId::proportional(15.0),
                     MUTED,
                 );
@@ -1687,7 +1834,7 @@ fn draw_central_viewport(
                     )
                     .clicked()
                 {
-                    if let Some(path) = pick_asset() {
+                    if let Some(path) = pick_asset(world.project.root()) {
                         let ids = collect_editor_ids(queries);
                         load_asset(path, state, &mut world.commands, &world.asset_server, &ids);
                     }
@@ -1718,7 +1865,7 @@ fn draw_central_viewport(
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
             let mode_label = if state.kind == ContentKind::Image2d {
                 "2D · IMAGE VIEW".to_string()
-            } else if let Some(axis) = axis_lock {
+            } else if let Some(axis) = state.gizmo_axis.or(axis_lock) {
                 format!(
                     "3D · {} [{}]",
                     state.tool.label().to_uppercase(),
@@ -1905,6 +2052,15 @@ fn handle_viewport_pointer(
         )
     });
 
+    if state.drag == ViewportDrag::None {
+        state.gizmo_axis = if hovered {
+            gizmo_handle_under_cursor(ui, response, state, queries)
+        } else {
+            None
+        };
+    }
+    let on_gizmo = state.gizmo_axis.is_some();
+
     if hovered {
         if rmb_pressed {
             state.drag = if state.kind == ContentKind::Image2d {
@@ -1924,7 +2080,10 @@ fn handle_viewport_pointer(
             && state.kind != ContentKind::Image2d
             && state.tool != EditorTool::Select
             && state.selected.is_some()
+            && (on_gizmo || axis_lock.is_some())
         {
+            // Only a handle (or a held X/Y/Z key) starts a transform; the axis stays locked until release.
+            state.gizmo_axis = state.gizmo_axis.or(axis_lock);
             state.drag = ViewportDrag::Gizmo;
         }
     }
@@ -1970,7 +2129,7 @@ fn handle_viewport_pointer(
                             state.camera.right(),
                             state.camera.up(),
                             state.camera.distance,
-                            axis_lock,
+                            state.gizmo_axis,
                         );
                     }
                 }
@@ -1988,7 +2147,10 @@ fn handle_viewport_pointer(
         }
     }
 
-    if response.clicked_by(egui::PointerButton::Primary) && state.kind != ContentKind::Image2d {
+    if response.clicked_by(egui::PointerButton::Primary)
+        && state.kind != ContentKind::Image2d
+        && !on_gizmo
+    {
         if let Some(pos) = response.interact_pointer_pos() {
             if let Ok(window) = queries.window.single() {
                 let scale = ui.ctx().pixels_per_point() / window.resolution.scale_factor();
@@ -2002,6 +2164,30 @@ fn handle_viewport_pointer(
     }
 
     let _ = world;
+}
+
+fn gizmo_handle_under_cursor(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    state: &ViewerState,
+    queries: &EditorQueries,
+) -> Option<AxisLock> {
+    if state.kind != ContentKind::Model3d || !state.show_gizmos {
+        return None;
+    }
+    let origin = queries.global_transforms.get(state.selected?).ok()?.translation();
+    let pointer = response.hover_pos()?;
+    let window = queries.window.single().ok()?;
+    let (camera, camera_transform) = queries.camera_3d.single().ok()?;
+    let scale = ui.ctx().pixels_per_point() / window.resolution.scale_factor();
+    crate::scene::gizmo_axis_at(
+        state.tool,
+        origin,
+        crate::scene::gizmo_length(state.camera.distance),
+        bevy::prelude::Vec2::new(pointer.x, pointer.y) * scale,
+        8.0 * scale,
+        |point| camera.world_to_viewport(camera_transform, point).ok(),
+    )
 }
 
 fn pick_entity_at_cursor(
@@ -2083,7 +2269,8 @@ fn draw_help_window(ctx: &egui::Context, state: &mut ViewerState) {
             ui.label("Shift + MMB : Pan camera");
             ui.label("Ctrl + MMB / Scroll : Zoom");
             ui.label("LMB Click : Pick entity");
-            ui.label("LMB Drag (Move/Rotate/Scale) : Transform (+ X/Y/Z axis lock)");
+            ui.label("LMB Drag on a gizmo arrow/ring : Transform along that axis only");
+            ui.label("Hold X/Y/Z + LMB Drag : Same, without aiming at the handle");
             ui.separator();
             ui.label(egui::RichText::new("Tools & Actions").strong());
             ui.label("Q / W / E / R : Select / Move / Rotate / Scale");
@@ -2091,6 +2278,8 @@ fn draw_help_window(ctx: &egui::Context, state: &mut ViewerState) {
             ui.label("G : Toggle grid");
             ui.label("Space : Play / Pause turntable");
             ui.label("Delete : Delete selected entity");
+            ui.label("Ctrl+Z : Undo (move, rotate, scale, create, delete)");
+            ui.label("Ctrl+Y / Ctrl+Shift+Z : Redo");
             ui.separator();
             ui.label(egui::RichText::new("2D Viewport").strong());
             ui.label("MMB / RMB + Drag or WASD / Arrows : Pan");

@@ -5,7 +5,7 @@ edition = "2024"
 description = "A small Bevy scene viewer"
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["std", "default_app", "bevy_winit", "x11", "multi_threaded", "3d_bevy_render", "2d_bevy_render", "scene", "png", "jpeg"] }
+bevy = { version = "0.20.1", default-features = false, features = ["std", "default_app", "bevy_winit", "x11", "multi_threaded", "3d_bevy_render", "2d_bevy_render", "scene", "serialize", "png", "jpeg"] }
 bevy_egui = "0.43.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.17"

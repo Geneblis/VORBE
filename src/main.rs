@@ -3,7 +3,9 @@ mod camera;
 mod content_browser;
 mod documents;
 mod folder_colors;
+mod history;
 mod preview;
+mod project;
 mod scene;
 mod scene_store;
 mod thumbnails;
@@ -21,7 +23,10 @@ use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryE
 
 use crate::{
     camera::{EditorCamera2d, EditorCamera3d},
-    scene::{ViewerState, draw_viewport_gizmos, update_editor_cameras, viewport_keyboard_controls},
+    scene::{
+        ViewerState, draw_viewport_gizmos, report_scene_load_errors, update_editor_cameras,
+        update_loaded_scene_view, viewport_keyboard_controls,
+    },
     ui::editor_ui,
 };
 
@@ -43,10 +48,13 @@ fn main() {
             ..default()
         })
         .init_resource::<ViewerState>()
+        .init_resource::<project::ProjectSession>()
+        .init_resource::<history::History>()
         .init_resource::<world_tools::WorldPreview>()
         .init_resource::<documents::Documents>()
         .init_resource::<preview::ViewSettings>()
         .init_resource::<preview::AnimationPreview>()
+        .register_type::<scene::PrimitiveKind>()
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -74,13 +82,21 @@ fn main() {
             Update,
             (
                 update_editor_cameras,
+                update_loaded_scene_view,
+                report_scene_load_errors,
                 viewport_keyboard_controls,
                 draw_viewport_gizmos,
                 preview::update_view_settings,
                 world_tools::tick_gravity,
                 preview::update_animations,
                 preview::update_idle_mode,
+                scene::restore_primitive_visuals,
+                scene_store::reload_changed_scene,
             ),
+        )
+        .add_systems(
+            Update,
+            (history::shortcuts, history::track_changes).chain(),
         )
         .add_systems(EguiPrimaryContextPass, editor_ui)
         .run();
@@ -127,25 +143,26 @@ fn setup_viewport(mut commands: Commands) {
     ));
 }
 
-fn open_cli_asset(
-    mut commands: Commands,
-    mut state: ResMut<ViewerState>,
-    server: Res<AssetServer>,
-) {
+fn open_cli_asset(mut state: ResMut<ViewerState>, mut project: ResMut<project::ProjectSession>) {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--open" {
+        if arg == "--project" {
+            if let Some(path) = args.next() {
+                match project.open_folder(std::path::Path::new(&path)) {
+                    Ok(_) => {
+                        let root = project.root().expect("project was just opened").to_path_buf();
+                        state.project_dir = root.clone();
+                        state.project_root = root;
+                        state.refresh_project_assets();
+                    }
+                    Err(error) => state.log(format!("Cannot open project: {error}")),
+                }
+            }
+        } else if arg == "--open" {
             if let Some(path) = args.next() {
                 let path = std::path::PathBuf::from(path);
                 match path.canonicalize() {
-                    Ok(path) if scene_store::is_scene(&path) => {
-                        commands.queue(move |world: &mut World| {
-                            if let Err(error) = scene_store::open_scene(world, &path) {
-                                world.resource_mut::<ViewerState>().log(error);
-                            }
-                        });
-                    }
-                    Ok(path) => scene::load_asset(path, &mut state, &mut commands, &server, &[]),
+                    Ok(path) => project.pending_open = Some(path),
                     Err(error) => state.log(format!("Cannot open asset: {error}")),
                 }
             }
