@@ -219,7 +219,10 @@ impl ContentBrowser {
                         if ui
                             .add_enabled(
                                 !state.project_dir.as_os_str().is_empty(),
-                                egui::Button::selectable(self.new_folder.is_some(), new_folder),
+                                egui::Button::selectable(
+                                    self.new_folder.is_some() && self.create_type.is_none(),
+                                    new_folder,
+                                ),
                             )
                             .on_hover_text("Create a folder here")
                             .clicked()
@@ -555,7 +558,11 @@ impl ContentBrowser {
         let mut create = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
-            ui.label(self.create_type.unwrap_or("New folder"));
+            ui.label(match self.create_type {
+                Some(".scn.ron") => "New Bevy scene",
+                Some(_) => "New text file",
+                None => "New folder",
+            });
             let input = ui.add(
                 egui::TextEdit::singleline(name)
                     .id(egui::Id::new("new_folder_name"))
@@ -573,7 +580,7 @@ impl ContentBrowser {
             cancel = ui.button("Cancel").clicked()
                 || ui.input(|input| input.key_pressed(egui::Key::Escape));
             if !valid && !name.trim().is_empty() {
-                ui.label(egui::RichText::new("Enter one folder name").color(MUTED));
+                ui.label(egui::RichText::new("Enter a single name").color(MUTED));
             }
         });
         if cancel {
@@ -581,28 +588,7 @@ impl ContentBrowser {
             self.notice = None;
         } else if create {
             let name = name.trim();
-            let result = match self.create_type {
-                None => fs::create_dir(directory.join(name)),
-                Some(extension) => {
-                    let file_name = if name.ends_with(extension) {
-                        name.to_owned()
-                    } else {
-                        format!("{name}{extension}")
-                    };
-                    let path = directory.join(file_name);
-                    fs::File::create_new(&path).and_then(|mut file| {
-                        if extension == ".scn.ron" {
-                            use std::io::Write;
-                            if let Err(error) = file.write_all(b"(resources: {}, entities: {})") {
-                                drop(file);
-                                let _ = fs::remove_file(path);
-                                return Err(error);
-                            }
-                        }
-                        Ok(())
-                    })
-                }
-            };
+            let result = create_item(directory, name, self.create_type);
             match result {
                 Ok(()) => {
                     self.notice = Some((format!("Created {name}"), false));
@@ -613,6 +599,37 @@ impl ContentBrowser {
             }
         }
         false
+    }
+}
+
+fn create_item(directory: &Path, name: &str, extension: Option<&str>) -> std::io::Result<()> {
+    if !valid_folder_name(name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Enter a single file or folder name",
+        ));
+    }
+    match extension {
+        None => fs::create_dir(directory.join(name)),
+        Some(extension) => {
+            let file_name = if name.ends_with(extension) {
+                name.to_owned()
+            } else {
+                format!("{name}{extension}")
+            };
+            let path = directory.join(file_name);
+            fs::File::create_new(&path).and_then(|mut file| {
+                if extension == ".scn.ron" {
+                    use std::io::Write;
+                    if let Err(error) = file.write_all(b"(resources: {}, entities: {})") {
+                        drop(file);
+                        let _ = fs::remove_file(path);
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            })
+        }
     }
 }
 
@@ -806,4 +823,31 @@ fn draw_entry(
         );
     }
     response.on_hover_text(entry.path.display().to_string())
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+
+    #[test]
+    fn creates_native_scene_and_preserves_existing_files() {
+        let dir = std::env::temp_dir().join(format!("vorbe-library-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        create_item(&dir, "Level", Some(".scn.ron")).unwrap();
+        let path = dir.join("Level.scn.ron");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "(resources: {}, entities: {})"
+        );
+        fs::write(&path, "saved edits").unwrap();
+        assert_eq!(
+            create_item(&dir, "Level.scn.ron", Some(".scn.ron"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "saved edits");
+        assert!(create_item(&dir, "../escape", Some(".txt")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

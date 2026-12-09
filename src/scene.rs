@@ -137,7 +137,6 @@ pub struct ViewerState {
     pub camera: CameraRig,
     pub tool: EditorTool,
     pub drag: ViewportDrag,
-    /// Gizmo handle under the cursor, or the one being dragged. Highlighted and used as the axis lock.
     pub gizmo_axis: Option<AxisLock>,
     pub playing: bool,
     pub show_grid: bool,
@@ -159,14 +158,12 @@ pub struct ViewerState {
     pub right_bottom_tab: RightBottomTab,
     pub scene_filter: String,
     pub project_dir: PathBuf,
-    /// The content browser never navigates above this folder.
     pub project_root: PathBuf,
     pub pending_scene: Option<crate::scene_store::PendingScene>,
     pub load_status: &'static str,
     pub disk_conflict: bool,
     pub unsaved_edits: bool,
     pub scene_modified: Option<std::time::SystemTime>,
-    /// Bumped whenever the scene is replaced, so the undo history starts over.
     pub history_epoch: u32,
     pub scanned_assets: Vec<AssetEntry>,
     pub console_logs: Vec<String>,
@@ -522,8 +519,6 @@ pub fn load_asset(
     }
 }
 
-/// Mesh and material for a primitive. They live only in memory, so a saved scene stores
-/// just the `PrimitiveKind` and [`restore_primitive_visuals`] rebuilds them on load.
 fn primitive_visual(
     kind: PrimitiveKind,
     meshes: &mut Assets<Mesh>,
@@ -552,7 +547,6 @@ fn primitive_visual(
     ))
 }
 
-/// Rebuilds primitive meshes for entities that came from a scene file.
 pub fn restore_primitive_visuals(
     mut commands: Commands,
     added: Query<(Entity, &PrimitiveKind, Option<&Mesh3d>), Added<PrimitiveKind>>,
@@ -829,7 +823,6 @@ pub fn gizmo_length(camera_distance: f32) -> f32 {
     (camera_distance * 0.14).clamp(0.4, 6.0)
 }
 
-/// Rotation ring plane for each axis: the ring around X lies in the YZ plane, and so on.
 fn ring_plane(axis: AxisLock) -> (Vec3, Vec3) {
     match axis {
         AxisLock::X => (Vec3::Y, Vec3::Z),
@@ -848,8 +841,6 @@ fn ring_points(center: Vec3, u: Vec3, v: Vec3, radius: f32) -> impl Iterator<Ite
     })
 }
 
-/// Finds the transform handle under `cursor`. `project` maps world points to the same
-/// screen space as `cursor`; `radius` is the pick tolerance in that space.
 pub fn gizmo_axis_at(
     tool: EditorTool,
     origin: Vec3,
@@ -1044,7 +1035,6 @@ mod tests {
 
     #[test]
     fn gizmo_hit_test_picks_the_handle_under_the_cursor() {
-        // Flat projection: x right, y up, 100 px per unit; depth ignored.
         let project = |p: Vec3| Some(Vec2::new(p.x, -p.y) * 100.0);
         let hit = |tool, cursor| gizmo_axis_at(tool, Vec3::ZERO, 1.0, cursor, 8.0, project);
         assert_eq!(
@@ -1057,7 +1047,6 @@ mod tests {
         );
         assert_eq!(hit(EditorTool::Move, Vec2::new(50.0, -50.0)), None);
         assert_eq!(hit(EditorTool::Select, Vec2::new(60.0, 0.0)), None);
-        // The Z ring (XY plane) is a circle of radius 85 px here.
         assert_eq!(
             hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)),
             Some(AxisLock::Z)

@@ -1078,7 +1078,6 @@ fn import_project_assets(state: &mut ViewerState, world: &mut EditorWorld, folde
         state.log("Open a project before importing assets");
         return;
     };
-    // rfd only offers a mixed file/folder picker on macOS.
     let dialog = rfd::FileDialog::new();
     let picked = if folders {
         dialog.pick_folders()
@@ -2121,7 +2120,6 @@ fn handle_viewport_pointer(
             && state.selected.is_some()
             && (on_gizmo || axis_lock.is_some())
         {
-            // Only a handle (or a held X/Y/Z key) starts a transform; the axis stays locked until release.
             state.gizmo_axis = state.gizmo_axis.or(axis_lock);
             state.drag = ViewportDrag::Gizmo;
         }

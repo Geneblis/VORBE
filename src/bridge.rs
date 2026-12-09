@@ -286,6 +286,9 @@ fn inspect(world: &mut World, args: &Value) -> Result<Value, String> {
         result["scene_status"] = json!(state.load_status);
         result["disk_conflict"] = json!(state.disk_conflict);
     }
+    if let Some(time) = world.get_resource::<Time<bevy::time::Real>>() {
+        result["frame_ms"] = json!(time.delta_secs_f64() * 1000.0);
+    }
     if !full {
         result["fields"] = json!(["entity", "name", "parent"]);
     }

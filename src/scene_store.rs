@@ -136,11 +136,8 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
         .extract_entities(entities.into_iter())
         .remove_empty_entities()
         .build();
-    // The opened file's root is not saved, so its children become top-level again
-    // instead of nesting one level deeper on every save.
     for entity in &mut dynamic_world.entities {
         let top = top_level.contains(&entity.entity);
-        // Primitive meshes live only in memory and are rebuilt from `PrimitiveKind` on load.
         let kind = world.get::<PrimitiveKind>(entity.entity);
         let primitive = matches!(
             kind,
@@ -158,6 +155,12 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
     let serialized = dynamic_world
         .serialize(&registry)
         .map_err(|error| error.to_string())?;
+    if !skipped.is_empty() && path.exists() {
+        return Err(format!(
+            "Cannot overwrite this file because these components would be omitted: {}. Use Save as with a new filename.",
+            skipped.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
     if !skipped.is_empty() {
         world.resource_mut::<ViewerState>().log(format!(
             "Scene saved without runtime-only components: {}",
@@ -176,8 +179,6 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A builder that skips components Bevy computes every frame or rebuilds from other
-/// components when an entity is spawned.
 pub(crate) fn scene_builder<'w>(
     world: &'w World,
     registry: &'w bevy::reflect::TypeRegistry,
@@ -190,12 +191,13 @@ pub(crate) fn scene_builder<'w>(
         .deny_component::<bevy::camera::primitives::Aabb>()
         .deny_component::<Children>()
         .deny_component::<bevy::transform::components::TransformTreeChanged>()
+        .deny_component::<bevy::camera::primitives::CascadesFrusta>()
+        .deny_component::<bevy::camera::visibility::CascadesVisibleEntities>()
+        .deny_component::<bevy::light::Cascades>()
         .deny_component::<bevy::camera::primitives::CubemapFrusta>()
         .deny_component::<bevy::camera::visibility::CubemapVisibleEntities>()
 }
 
-/// Removes components the scene format cannot store (runtime caches, engine internals)
-/// and returns their type names.
 fn drop_unserializable(
     dynamic_world: &mut DynamicWorld,
     registry: &bevy::reflect::TypeRegistry,
@@ -229,7 +231,6 @@ fn drop_unserializable(
     skipped
 }
 
-/// Entities to save, and the children of opened scene roots that must lose their parent link.
 pub(crate) fn scene_entity_ids(world: &mut World) -> (Vec<Entity>, HashSet<Entity>) {
     let mut query = world.query_filtered::<Entity, With<EditorEntity>>();
     let editor_entities: Vec<_> = query.iter(world).collect();
@@ -245,7 +246,6 @@ pub(crate) fn scene_entity_ids(world: &mut World) -> (Vec<Entity>, HashSet<Entit
         collect_scene_children(world, root, &mut entities);
     }
     let mut entities: Vec<_> = entities.into_iter().collect();
-    // Stable order keeps saved scene files diff-friendly.
     entities.sort();
     (entities, top_level)
 }

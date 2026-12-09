@@ -1,10 +1,3 @@
-//! Undo/redo for scene edits (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z).
-//!
-//! Transform edits and new entities are detected by comparing the scene with the last
-//! known state whenever no mouse button is held, so a whole gizmo or inspector drag
-//! becomes one step, whatever made the change (viewport, inspector, console or MCP).
-//! Deletions are recorded explicitly, because the entity is gone once it is noticed.
-
 use std::collections::HashSet;
 
 use bevy::{
@@ -22,13 +15,10 @@ use crate::{
 const MAX_STEPS: usize = 100;
 
 enum Change {
-    /// Put these transforms back.
     Transforms(Vec<(Entity, Transform)>),
-    /// Remove an entity (and its children) that was created.
     Despawn(Entity),
     Visibility(Entity, Visibility),
     Material(Handle<StandardMaterial>, MaterialValues),
-    /// Bring back a removed entity and its children.
     Restore {
         snapshot: DynamicWorld,
         root: Entity,
@@ -75,7 +65,6 @@ impl History {
         self.redo.clear();
     }
 
-    /// Records what changed since the last scan (when `record`) and remembers the current state.
     fn scan(&mut self, world: &mut World, record: bool) {
         let (entities, _) = scene_store::scene_entity_ids(world);
         let mut moved = Vec::new();
@@ -140,7 +129,6 @@ impl History {
         self.editor = editor;
     }
 
-    /// Points older steps at the new IDs of entities that were brought back.
     fn remap(&mut self, map: &EntityHashMap<Entity>) {
         let id = |entity: &mut Entity| {
             if let Some(&new) = map.get(entity) {
@@ -213,7 +201,6 @@ fn step(world: &mut World, undo: bool) {
         return;
     }
     let message = world.resource_scope(|world, mut history: Mut<History>| {
-        // Edits not scanned yet (e.g. typed this frame) become their own step first.
         history.scan(world, true);
         let change = if undo {
             history.undo.pop()
@@ -241,7 +228,6 @@ fn step(world: &mut World, undo: bool) {
     world.resource_mut::<ViewerState>().log(message);
 }
 
-/// Call before despawning `entity` so the deletion can be undone.
 pub fn record_delete(world: &mut World, entity: Entity) {
     if world.get_entity(entity).is_err() {
         return;
@@ -252,7 +238,6 @@ pub fn record_delete(world: &mut World, entity: Entity) {
 
 fn snapshot(world: &mut World, root: Entity) -> Change {
     let mut entities = HashSet::from([root]);
-    // A glTF root respawns its own children from the asset.
     if world.get::<WorldAssetRoot>(root).is_none() {
         scene_store::collect_scene_children(world, root, &mut entities);
     }
@@ -266,7 +251,6 @@ fn snapshot(world: &mut World, root: Entity) -> Change {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     let snapshot = scene_store::scene_builder(world, &registry)
-        // Its children are part of the snapshot; respawning the file would duplicate them.
         .deny_component::<DynamicWorldRoot>()
         .extract_entities(entities.into_iter())
         .build();
@@ -333,7 +317,6 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
                     map.insert(parent, parent);
                 }
                 None => {
-                    // The parent is gone; bring the entity back at the top level.
                     for entity in &mut snapshot.entities {
                         if entity.entity == root {
                             entity
