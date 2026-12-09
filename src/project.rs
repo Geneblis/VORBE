@@ -16,10 +16,6 @@ impl ProjectSession {
         self.root.as_deref()
     }
 
-    pub fn assets_dir(&self) -> Option<PathBuf> {
-        self.root.as_ref().map(|root| root.join("assets"))
-    }
-
     pub fn scenes_dir(&self) -> Option<PathBuf> {
         self.root.as_ref().map(|root| root.join("scenes"))
     }
@@ -29,11 +25,8 @@ impl ProjectSession {
         if !root.is_dir() {
             return Err("Choose a project folder".into());
         }
-        let assets = root.join("assets");
-        fs::create_dir_all(&assets).map_err(|error| error.to_string())?;
-        fs::create_dir_all(root.join("scenes")).map_err(|error| error.to_string())?;
-        self.root = Some(root);
-        Ok(assets)
+        self.root = Some(root.clone());
+        Ok(root)
     }
 }
 
@@ -43,10 +36,10 @@ pub struct ImportReport {
     pub errors: Vec<String>,
 }
 
-pub fn import_items(items: &[PathBuf], assets_dir: &Path) -> ImportReport {
+pub fn import_items(items: &[PathBuf], directory: &Path) -> ImportReport {
     let mut report = ImportReport::default();
     for source in items {
-        let result = import_one(source, assets_dir);
+        let result = import_one(source, directory);
         match result {
             Ok(()) => report.imported += 1,
             Err(error) => report.errors.push(format!("{}: {error}", source.display())),
@@ -55,22 +48,22 @@ pub fn import_items(items: &[PathBuf], assets_dir: &Path) -> ImportReport {
     report
 }
 
-fn import_one(source: &Path, assets_dir: &Path) -> io::Result<()> {
+fn import_one(source: &Path, directory: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         return Err(io::Error::other("symbolic links are not imported"));
     }
     let source = source.canonicalize()?;
-    let assets_dir = assets_dir.canonicalize()?;
-    if source.starts_with(&assets_dir) || assets_dir.starts_with(&source) {
+    let directory = directory.canonicalize()?;
+    if directory.starts_with(&source) {
         return Err(io::Error::other(
-            "cannot import the project assets folder or one of its parent folders",
+            "cannot copy a folder into itself or into one of its descendants",
         ));
     }
     let name = source
         .file_name()
         .ok_or_else(|| io::Error::other("source has no file name"))?;
-    let destination = assets_dir.join(name);
+    let destination = directory.join(name);
 
     if metadata.is_dir() {
         copy_directory(&source, &destination)
@@ -150,12 +143,25 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_project_creates_standard_folders() {
+    fn opening_a_project_supports_custom_layout_without_creating_directories() {
         let root = temp_dir();
-        let assets = ProjectSession::default().open_folder(&root).unwrap();
-        assert_eq!(assets, root.canonicalize().unwrap().join("assets"));
-        assert!(assets.is_dir());
-        assert!(root.join("scenes").is_dir());
+        let models = root.join("art/models");
+        fs::create_dir_all(&models).unwrap();
+        let model = models.join("model.gltf");
+        fs::write(&model, "{}").unwrap();
+        let mut project = ProjectSession::default();
+        assert_eq!(
+            project.open_folder(&root).unwrap(),
+            root.canonicalize().unwrap()
+        );
+        assert!(!root.join("assets").exists());
+        assert!(!root.join("scenes").exists());
+        assert_eq!(import_items(&[model], &root).imported, 1);
+        assert!(root.join("model.gltf").is_file());
+        assert_eq!(
+            import_items(std::slice::from_ref(&root), &models).imported,
+            0
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

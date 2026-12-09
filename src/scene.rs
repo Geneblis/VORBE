@@ -4,6 +4,7 @@ use std::{
 };
 
 use bevy::{
+    gizmos::config::GizmoConfigGroup,
     gltf::GltfAssetLabel,
     prelude::*,
     world_serialization::{DynamicWorldRoot, WorldAssetRoot},
@@ -13,6 +14,9 @@ use crate::camera::{CameraRig, EditorCamera2d, EditorCamera3d};
 
 #[derive(Component)]
 pub struct EditorEntity;
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct TransformGizmos;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ContentKind {
@@ -83,7 +87,6 @@ pub enum BottomTab {
     #[default]
     Project,
     Assets,
-    Lighting,
     World,
     Console,
     Agents,
@@ -152,6 +155,7 @@ pub struct ViewerState {
     pub show_animation: bool,
     pub sun_enabled: bool,
     pub sun_illuminance: f32,
+    pub ambient_edited: bool,
     pub default_spawn_scale: f32,
     pub bottom_tab: BottomTab,
     pub right_top_tab: RightTopTab,
@@ -200,6 +204,7 @@ impl Default for ViewerState {
             show_animation: false,
             sun_enabled: true,
             sun_illuminance: 10_000.0,
+            ambient_edited: false,
             default_spawn_scale: 1.0,
             bottom_tab: BottomTab::Project,
             right_top_tab: RightTopTab::SceneTree,
@@ -429,6 +434,8 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
     state.load_status = "idle";
     state.disk_conflict = false;
     state.unsaved_edits = false;
+    state.ambient_edited = false;
+    commands.insert_resource(crate::default_ambient_light());
     state.scene_path = None;
     state.history_epoch = state.history_epoch.wrapping_add(1);
     state.display_name.clear();
@@ -770,6 +777,7 @@ pub fn viewport_keyboard_controls(
 
 pub fn draw_viewport_gizmos(
     mut gizmos: Gizmos,
+    mut transforms: Gizmos<TransformGizmos>,
     state: Res<ViewerState>,
     global_transforms: Query<&GlobalTransform>,
 ) {
@@ -809,13 +817,18 @@ pub fn draw_viewport_gizmos(
         && let Ok(gt) = global_transforms.get(entity)
     {
         let origin = gt.translation();
-        draw_tool_gizmo(
-            &mut gizmos,
-            state.tool,
-            origin,
-            gizmo_length(state.camera.distance),
-            state.gizmo_axis,
-        );
+        let length = gizmo_length(state.camera.distance);
+        if state.tool == EditorTool::Select {
+            draw_tool_gizmo(&mut gizmos, state.tool, origin, length, state.gizmo_axis);
+        } else {
+            draw_tool_gizmo(
+                &mut transforms,
+                state.tool,
+                origin,
+                length,
+                state.gizmo_axis,
+            );
+        }
     }
 }
 
@@ -883,8 +896,8 @@ fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     point.distance(a + ab * t)
 }
 
-fn draw_tool_gizmo(
-    gizmos: &mut Gizmos,
+fn draw_tool_gizmo<Config: GizmoConfigGroup>(
+    gizmos: &mut Gizmos<Config>,
     tool: EditorTool,
     origin: Vec3,
     len: f32,

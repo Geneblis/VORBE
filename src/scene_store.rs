@@ -29,7 +29,8 @@ pub struct PendingScene {
 
 struct SceneDependencies<'a> {
     server: &'a AssetServer,
-    assets_dir: Option<std::path::PathBuf>,
+    project_root: Option<&'a Path>,
+    scene_directory: Option<&'a Path>,
     handles: Vec<bevy::asset::UntypedHandle>,
 }
 
@@ -39,20 +40,36 @@ impl bevy::asset::LoadFromPath for SceneDependencies<'_> {
         kind: std::any::TypeId,
         path: bevy::asset::AssetPath<'static>,
     ) -> bevy::asset::UntypedHandle {
-        let path = match &self.assets_dir {
-            Some(root) if path.source().as_str().is_none() && path.path().is_relative() => {
-                let resolved = bevy::asset::AssetPath::from(root.join(path.path()));
-                if let Some(label) = path.label_cow() {
-                    resolved.with_label(label)
-                } else {
-                    resolved
-                }
-            }
-            _ => path,
-        };
+        let path = resolve_asset_path(path, self.project_root, self.scene_directory);
         let handle = self.server.load_builder().load_erased(kind, path);
         self.handles.push(handle.clone());
         handle
+    }
+}
+
+fn resolve_asset_path(
+    path: bevy::asset::AssetPath<'static>,
+    project_root: Option<&Path>,
+    scene_directory: Option<&Path>,
+) -> bevy::asset::AssetPath<'static> {
+    if path.source().as_str().is_some() || path.path().is_absolute() {
+        return path;
+    }
+    let relative = path.path();
+    let resolved = project_root
+        .into_iter()
+        .flat_map(|root| [root.join("assets").join(relative), root.join(relative)])
+        .chain(scene_directory.map(|directory| directory.join(relative)))
+        .find(|candidate| candidate.is_file());
+    match resolved {
+        Some(file) => {
+            let resolved = bevy::asset::AssetPath::from(file);
+            match path.label_cow() {
+                Some(label) => resolved.with_label(label),
+                None => resolved,
+            }
+        }
+        None => path,
     }
 }
 
@@ -114,6 +131,7 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
     if state.scene_path.as_deref() == Some(path) && state.scene_modified != modified_time(path) {
         return Err("Scene changed on disk. Open the disk version or use Save as.".into());
     }
+    let ambient_edited = state.ambient_edited;
     let (entities, top_level) = scene_entity_ids(world);
     let type_registry = world.resource::<AppTypeRegistry>().clone();
     let registry = type_registry.read();
@@ -129,6 +147,11 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
             bevy::world_serialization::WorldFilter::deny_all(),
             |filter, ty| filter.allow_by_id(ty.type_id()),
         );
+    let resources = if ambient_edited {
+        resources.allow::<GlobalAmbientLight>()
+    } else {
+        resources
+    };
     let mut dynamic_world = scene_builder(world, &registry)
         .with_resource_filter(resources)
         .extract_resources()
@@ -342,9 +365,11 @@ pub fn open_scene(world: &mut World, path: &Path) -> Result<(), String> {
     let mut deps = SceneDependencies {
         server,
         handles: Vec::new(),
-        assets_dir: world
+        project_root: world
             .get_resource::<crate::project::ProjectSession>()
-            .and_then(|project| project.assets_dir()),
+            .and_then(|project| project.root())
+            .filter(|root| path.starts_with(root)),
+        scene_directory: path.parent(),
     };
     let mut reader = ron::de::Deserializer::from_bytes(&bytes).map_err(|e| e.to_string())?;
     let scene = bevy::world_serialization::serde::WorldDeserializer {
@@ -503,6 +528,40 @@ mod tests {
         assert_eq!(scene_name(Path::new("level.scn")), "level");
         assert_eq!(scene_name(Path::new("LEVEL.SCN.RON")), "LEVEL");
     }
+
+    #[test]
+    fn relative_assets_support_custom_projects_scene_neighbors_and_legacy_paths() {
+        let root = std::env::temp_dir().join(format!("vorbe-asset-layout-{}", std::process::id()));
+        let scene = root.join("levels");
+        fs::create_dir_all(root.join("art")).unwrap();
+        fs::create_dir_all(&scene).unwrap();
+        fs::write(root.join("art/model.gltf"), "{}").unwrap();
+        fs::write(scene.join("neighbor.glb"), []).unwrap();
+        let resolve = |raw: &'static str, project| {
+            resolve_asset_path(bevy::asset::AssetPath::parse(raw), project, Some(&scene))
+        };
+        let model = resolve("art/model.gltf#Scene0", Some(root.as_path()));
+        assert_eq!(model.path(), root.join("art/model.gltf"));
+        assert_eq!(model.label(), Some("Scene0"));
+        assert_eq!(
+            resolve("neighbor.glb", None).path(),
+            scene.join("neighbor.glb")
+        );
+        fs::create_dir_all(root.join("assets/art")).unwrap();
+        fs::write(root.join("assets/art/model.gltf"), "{}").unwrap();
+        assert_eq!(
+            resolve("art/model.gltf", Some(root.as_path())).path(),
+            root.join("assets/art/model.gltf")
+        );
+        assert_eq!(
+            resolve("embedded://neighbor.glb", Some(root.as_path()))
+                .source()
+                .as_str(),
+            Some("embedded")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[derive(Component, Reflect, Default)]
     #[reflect(Component)]
     struct Health(u32);
@@ -517,10 +576,19 @@ mod tests {
             .init_asset::<DynamicWorld>()
             .init_resource::<WorldPreview>()
             .init_resource::<ViewerState>()
+            .insert_resource(GlobalAmbientLight {
+                brightness: 800.0,
+                ..default()
+            })
+            .register_type::<GlobalAmbientLight>()
             .register_type::<Health>()
             .register_type::<ChildOf>()
             .register_type::<Transform>()
             .register_type::<Visibility>();
+        editor
+            .world_mut()
+            .resource_mut::<ViewerState>()
+            .ambient_edited = true;
         let parent = editor.world_mut().spawn((EditorEntity, Health(73))).id();
         editor.world_mut().spawn((
             EditorEntity,
@@ -535,6 +603,7 @@ mod tests {
         let mut runtime = App::new();
         runtime
             .add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .register_type::<GlobalAmbientLight>()
             .register_type::<Health>()
             .register_type::<ChildOf>()
             .register_type::<Transform>()
@@ -561,6 +630,7 @@ mod tests {
         assert_eq!(runtime.get::<Health>(parent.parent()).unwrap().0, 73);
         assert_eq!(pose.scale, Vec3::splat(2.0));
         assert_eq!(*visibility, Visibility::Hidden);
+        assert_eq!(runtime.resource::<GlobalAmbientLight>().brightness, 800.0);
 
         for invalid in [
             "invalid ron",

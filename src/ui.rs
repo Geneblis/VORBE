@@ -93,7 +93,12 @@ pub struct EditorQueries<'w, 's> {
     inherited_visibility: Query<'w, 's, &'static InheritedVisibility>,
     visibilities: Query<'w, 's, &'static mut Visibility>,
     hierarchy_links: EntityComponentFlags<'w, 's>,
-    suns: Query<'w, 's, &'static mut DirectionalLight, Without<crate::preview::PreviewSun>>,
+    suns: Query<
+        'w,
+        's,
+        (Entity, Option<&'static Name>, &'static mut DirectionalLight),
+        Without<crate::preview::PreviewSun>,
+    >,
     material_handles: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
     model_parts: ModelParts<'w, 's>,
     hierarchy: SceneHierarchy<'w, 's>,
@@ -233,7 +238,13 @@ fn draw_project_start_screen(
         .show(&mut root, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.2).max(28.0));
-                ui.label(egui::RichText::new("VORBE").size(34.0).strong().color(TEXT));
+                ui.label(
+                    egui::RichText::new(crate::APP_NAME)
+                        .size(34.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.label(egui::RichText::new(format!("v{}", crate::APP_VERSION)).color(MUTED));
                 ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new("Create or open a Bevy project to begin.").color(MUTED),
@@ -272,14 +283,13 @@ fn select_project(
 ) {
     let had_project = world.project.root().is_some();
     match world.project.open_folder(&folder) {
-        Ok(_) => {
+        Ok(root) => {
             if had_project {
                 let ids = collect_editor_ids(queries);
                 clear_scene(state, &mut world.commands, &ids);
             }
-            let root = world.project.root().expect("project was just opened");
-            state.project_root = root.to_path_buf();
-            state.project_dir = root.to_path_buf();
+            state.project_root = root.clone();
+            state.project_dir = root.clone();
             state.refresh_project_assets();
             let action = if creating {
                 "Created project"
@@ -484,8 +494,9 @@ fn draw_top_bar(
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new("\u{e1da} VORBE").size(19.0).strong().color(Color32::WHITE));
-                    ui.add_space(18.0);
+                    ui.label(egui::RichText::new(format!("\u{e1da} {}", crate::APP_NAME)).size(19.0).strong().color(Color32::WHITE));
+                    ui.label(egui::RichText::new(format!("v{}", crate::APP_VERSION)).small().color(Color32::from_rgb(220, 225, 246)));
+                    ui.add_space(12.0);
 
                     ui.menu_button("File", |ui| {
                         if ui.button("New scene").clicked() {
@@ -881,7 +892,6 @@ fn draw_bottom_panel(
                 for (tab, label) in [
                     (BottomTab::Project, "\u{e24a} Content"),
                     (BottomTab::Assets, "\u{e466} Scene assets"),
-                    (BottomTab::Lighting, "\u{e472} Lighting"),
                     (BottomTab::World, "World"),
                     (BottomTab::Console, "\u{eae8} Console"),
                 ] {
@@ -960,7 +970,6 @@ fn draw_bottom_panel(
                         }
                     }
                 }
-                BottomTab::Lighting => draw_lighting_panel(ui, state, world),
                 BottomTab::World => draw_world_panel(ui, world),
                 BottomTab::Assets => {
                     egui::ScrollArea::horizontal()
@@ -1052,9 +1061,9 @@ fn save_from_editor(state: &ViewerState, world: &mut EditorWorld, save_as: bool)
     } else {
         state.scene_path.clone()
     };
-    if let Some(path) =
-        path.or_else(|| pick_scene_destination(world.project.scenes_dir().as_deref()))
-    {
+    let scenes_dir = world.project.scenes_dir().filter(|path| path.is_dir());
+    let start_dir = scenes_dir.as_deref().or_else(|| world.project.root());
+    if let Some(path) = path.or_else(|| pick_scene_destination(start_dir)) {
         queue_scene_save(&mut world.commands, path);
     }
 }
@@ -1074,7 +1083,7 @@ fn pick_scene_destination(start_dir: Option<&std::path::Path>) -> Option<std::pa
 }
 
 fn import_project_assets(state: &mut ViewerState, world: &mut EditorWorld, folders: bool) {
-    let Some(assets_dir) = world.project.assets_dir() else {
+    let Some(root) = world.project.root() else {
         state.log("Open a project before importing assets");
         return;
     };
@@ -1087,7 +1096,12 @@ fn import_project_assets(state: &mut ViewerState, world: &mut EditorWorld, folde
     let Some(items) = picked else {
         return;
     };
-    let report = crate::project::import_items(&items, &assets_dir);
+    let directory = if state.project_dir.starts_with(root) {
+        state.project_dir.as_path()
+    } else {
+        root
+    };
+    let report = crate::project::import_items(&items, directory);
     state.refresh_project_assets();
     if report.imported > 0 {
         state.log(format!("Imported {} asset item(s)", report.imported));
@@ -1167,62 +1181,58 @@ fn core_icon(ui: &mut egui::Ui, name: &'static str, png: &'static [u8], color: C
     ui.add(egui::Image::new((texture.id(), Vec2::splat(17.0))).tint(color));
 }
 
-fn draw_lighting_panel(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
-    egui::ScrollArea::vertical()
-        .id_salt("lighting_settings")
-        .show(ui, |ui| {
-            let warm = Color32::from_rgb(249, 202, 125);
-            ui.horizontal(|ui| {
-                core_icon(ui, "sun", include_bytes!("../assets/icons/sun.png"), warm);
-                ui.heading("Preview sun");
-                ui.checkbox(&mut state.sun_enabled, "Studio sun");
-                ui.checkbox(
-                    &mut world.view_settings.prefer_scene_sun,
-                    "Prefer scene sun",
-                );
-                ui.checkbox(&mut world.view_settings.shadows, "Shadows");
-            });
-            ui.separator();
-            ui.columns(2, |cols| {
-                let left = &mut cols[0];
-                left.add(
-                    egui::Slider::new(&mut state.sun_illuminance, 0.0..=100_000.0).text("Lux"),
-                );
-                left.add(
-                    egui::Slider::new(&mut world.view_settings.azimuth, -180.0..=180.0)
-                        .text("Azimuth"),
-                );
-                left.add(
-                    egui::Slider::new(&mut world.view_settings.elevation, -90.0..=90.0)
-                        .text("Elevation"),
-                );
-                left.horizontal(|ui| {
-                    ui.label("Sun color");
-                    ui.color_edit_button_rgb(&mut world.view_settings.sun_color);
-                });
-                let right = &mut cols[1];
-                right.label(egui::RichText::new("Lighting presets").strong());
-                right.horizontal_wrapped(|ui| {
-                    for (label, (lux, azimuth, elevation, color)) in [
-                        ("Daylight", (10_000.0, 35.0, 50.0, [1.0, 0.95, 0.88])),
-                        ("Golden hour", (16_000.0, -55.0, 15.0, [1.0, 0.72, 0.45])),
-                        ("Overcast", (4_000.0, 35.0, 70.0, [0.78, 0.86, 1.0])),
-                    ] {
-                        if ui.button(label).clicked() {
-                            state.sun_enabled = true;
-                            state.sun_illuminance = lux;
-                            world.view_settings.azimuth = azimuth;
-                            world.view_settings.elevation = elevation;
-                            world.view_settings.sun_color = color;
-                            state.log(format!("Lighting preset: {label}"));
-                        }
-                    }
-                });
-                right.add(
-                    egui::Slider::new(&mut world.ambient.brightness, 0.0..=2_000.0).text("Ambient"),
-                );
-            });
-        });
+fn draw_studio_lighting(
+    ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    settings: &mut crate::preview::ViewSettings,
+) {
+    ui.checkbox(&mut state.sun_enabled, "Enable studio sun");
+    ui.checkbox(&mut settings.prefer_scene_sun, "Prefer scene sun");
+    ui.checkbox(&mut settings.shadows, "Studio shadows");
+    ui.add(egui::Slider::new(&mut state.sun_illuminance, 0.0..=100_000.0).text("Lux"));
+    ui.add(egui::Slider::new(&mut settings.azimuth, -180.0..=180.0).text("Azimuth"));
+    ui.add(egui::Slider::new(&mut settings.elevation, -90.0..=90.0).text("Elevation"));
+    ui.horizontal(|ui| {
+        ui.label("Sun color");
+        ui.color_edit_button_rgb(&mut settings.sun_color);
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (label, (lux, azimuth, elevation, color)) in [
+            ("Daylight", (10_000.0, 35.0, 50.0, [1.0, 0.95, 0.88])),
+            ("Golden hour", (16_000.0, -55.0, 15.0, [1.0, 0.72, 0.45])),
+            ("Overcast", (4_000.0, 35.0, 70.0, [0.78, 0.86, 1.0])),
+        ] {
+            if ui.button(label).clicked() {
+                state.sun_enabled = true;
+                state.sun_illuminance = lux;
+                settings.azimuth = azimuth;
+                settings.elevation = elevation;
+                settings.sun_color = color;
+                state.log(format!("Lighting preset: {label}"));
+            }
+        }
+    });
+}
+
+fn draw_scene_sun_controls(ui: &mut egui::Ui, light: &mut DirectionalLight) -> bool {
+    let intensity = ui
+        .add(egui::Slider::new(&mut light.illuminance, 0.0..=100_000.0).text("Lux"))
+        .changed();
+    let shadows = ui
+        .checkbox(&mut light.shadow_maps_enabled, "Cast shadows")
+        .changed();
+    let color = light.color.to_srgba();
+    let mut rgb = [color.red, color.green, color.blue];
+    let color_changed = ui
+        .horizontal(|ui| {
+            ui.label("Sun color");
+            ui.color_edit_button_rgb(&mut rgb).changed()
+        })
+        .inner;
+    if color_changed {
+        light.color = Color::srgb(rgb[0], rgb[1], rgb[2]);
+    }
+    intensity || shadows || color_changed
 }
 
 fn draw_world_panel(ui: &mut egui::Ui, world: &mut EditorWorld) {
@@ -1438,9 +1448,9 @@ fn draw_scene_panel(
                             egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0)
                                 .text("Draw distance"),
                         );
-                        if ui.button("Open Lighting").clicked() {
-                            state.show_content = true;
-                            state.bottom_tab = BottomTab::Lighting;
+                        if ui.button("Lighting resources").clicked() {
+                            state.show_inspector = true;
+                            state.right_bottom_tab = RightBottomTab::Resources;
                         }
                         ui.checkbox(&mut state.show_grid, "Show grid");
                         ui.checkbox(&mut state.show_axes, "Show world axes");
@@ -1552,7 +1562,7 @@ fn draw_right_panel(
                 .id_salt("inspector_scroll")
                 .show(ui, |ui| match state.right_bottom_tab {
                     RightBottomTab::Components => draw_components_tab(ui, state, world, queries),
-                    RightBottomTab::Resources => draw_resources_tab(ui, state, world),
+                    RightBottomTab::Resources => draw_resources_tab(ui, state, world, queries),
                     RightBottomTab::Systems => draw_systems_tab(ui, state, world, queries),
                 });
         });
@@ -1606,15 +1616,9 @@ fn draw_components_tab(
         return;
     };
 
-    if let Ok(mut light) = queries.suns.get_mut(entity) {
+    if let Ok((_, _, mut light)) = queries.suns.get_mut(entity) {
         ui.heading("Scene sun");
-        ui.add(egui::Slider::new(&mut light.illuminance, 0.0..=100_000.0).text("Lux"));
-        ui.checkbox(&mut light.shadow_maps_enabled, "Cast shadows");
-        let color = light.color.to_srgba();
-        let mut rgb = [color.red, color.green, color.blue];
-        if ui.color_edit_button_rgb(&mut rgb).changed() {
-            light.color = Color::srgb(rgb[0], rgb[1], rgb[2]);
-        }
+        state.unsaved_edits |= draw_scene_sun_controls(ui, &mut light);
     }
     if let Ok(material_handle) = queries.material_handles.get(entity)
         && let Some(mut material) = world.materials.get_mut(&material_handle.0)
@@ -1728,40 +1732,89 @@ fn draw_components_tab(
         });
 }
 
-fn draw_resources_tab(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
-    egui::CollapsingHeader::new("ClearColor")
+fn draw_resources_tab(
+    ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &mut EditorQueries,
+) {
+    ui.spacing_mut().slider_width = (ui.available_width() - 122.0).clamp(54.0, 144.0);
+    ui.horizontal(|ui| {
+        core_icon(
+            ui,
+            "sun",
+            include_bytes!("../assets/icons/sun.png"),
+            Color32::from_rgb(249, 202, 125),
+        );
+        ui.heading("Lighting");
+    });
+    egui::CollapsingHeader::new("Ambient light")
         .default_open(true)
         .show(ui, |ui| {
-            let srgba = world.clear_color.0.to_srgba();
-            let mut rgb = [srgba.red, srgba.green, srgba.blue];
-            if ui.color_edit_button_rgb(&mut rgb).changed() {
-                world.clear_color.0 = Color::srgb(rgb[0], rgb[1], rgb[2]);
-            }
-        });
-
-    egui::CollapsingHeader::new("GlobalAmbientLight")
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.add(
-                egui::Slider::new(&mut world.ambient.brightness, 0.0..=2000.0).text("Brightness"),
-            );
-            let srgba = world.ambient.color.to_srgba();
-            let mut rgb = [srgba.red, srgba.green, srgba.blue];
-            if ui.color_edit_button_rgb(&mut rgb).changed() {
+            let brightness_changed = ui
+                .add(
+                    egui::Slider::new(&mut world.ambient.brightness, 0.0..=2_000.0)
+                        .text("Brightness"),
+                )
+                .changed();
+            let color = world.ambient.color.to_srgba();
+            let mut rgb = [color.red, color.green, color.blue];
+            let color_changed = ui
+                .horizontal(|ui| {
+                    ui.label("Ambient color");
+                    ui.color_edit_button_rgb(&mut rgb).changed()
+                })
+                .inner;
+            if color_changed {
                 world.ambient.color = Color::srgb(rgb[0], rgb[1], rgb[2]);
             }
-        });
-
-    egui::CollapsingHeader::new("CameraRig")
-        .default_open(true)
-        .show(ui, |ui| {
-            vector3_fields(ui, &mut state.camera.target, 0.05);
-            ui.add(egui::Slider::new(&mut state.camera.distance, 0.25..=200.0).text("Distance"));
-            ui.add(egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0).text("Fly speed"));
-            if ui.small_button("Reset Camera").clicked() {
-                state.camera = Default::default();
+            if (brightness_changed || color_changed) && state.kind == ContentKind::Model3d {
+                state.ambient_edited = true;
+                state.unsaved_edits = true;
             }
         });
+
+    if queries.suns.is_empty() {
+        if ui.button("Add scene sun").clicked() {
+            spawn_primitive(
+                PrimitiveKind::DirectionalLight,
+                state,
+                &mut world.commands,
+                &mut world.meshes,
+                &mut world.materials,
+            );
+        }
+    } else {
+        for (entity, name, mut light) in &mut queries.suns {
+            egui::CollapsingHeader::new(name.map_or("Scene sun", Name::as_str))
+                .id_salt(entity)
+                .show(ui, |ui| {
+                    state.unsaved_edits |= draw_scene_sun_controls(ui, &mut light);
+                });
+        }
+    }
+    egui::CollapsingHeader::new("Studio preview")
+        .default_open(true)
+        .show(ui, |ui| {
+            draw_studio_lighting(ui, state, &mut world.view_settings)
+        });
+
+    ui.separator();
+    egui::CollapsingHeader::new("Viewport background").show(ui, |ui| {
+        let color = world.clear_color.0.to_srgba();
+        let mut rgb = [color.red, color.green, color.blue];
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            world.clear_color.0 = Color::srgb(rgb[0], rgb[1], rgb[2]);
+        }
+    });
+    egui::CollapsingHeader::new("Viewport camera").show(ui, |ui| {
+        vector3_fields(ui, &mut state.camera.target, 0.05);
+        ui.add(egui::Slider::new(&mut state.camera.distance, 0.25..=200.0).text("Distance"));
+        ui.add(egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0).text("Fly speed"));
+        if ui.small_button("Reset Camera").clicked() {
+            state.camera = Default::default();
+        }
+    });
 }
 
 fn draw_systems_tab(
@@ -2294,7 +2347,7 @@ fn draw_help_window(ctx: &egui::Context, state: &mut ViewerState) {
         return;
     }
     let mut open = state.show_help;
-    egui::Window::new("VORBE — Controls & Shortcuts")
+    egui::Window::new("Controls & Shortcuts")
         .open(&mut open)
         .resizable(false)
         .show(ctx, |ui| {

@@ -15,6 +15,7 @@ mod world_tools;
 use bevy::{
     asset::{AssetPlugin, UnapprovedPathMode},
     camera::{CameraOutputMode, visibility::RenderLayers},
+    gizmos::{AppGizmoBuilder, config::GizmoConfig},
     prelude::*,
     render::render_resource::BlendState,
     window::WindowResolution,
@@ -30,6 +31,17 @@ use crate::{
     ui::editor_ui,
 };
 
+const APP_NAME: &str = "Vorp Engine";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn default_ambient_light() -> GlobalAmbientLight {
+    GlobalAmbientLight {
+        color: Color::srgb(0.74, 0.82, 1.0),
+        brightness: 420.0,
+        ..default()
+    }
+}
+
 fn main() {
     let input = bridge::start();
     let mut app = App::new();
@@ -38,11 +50,7 @@ fn main() {
         app.insert_resource(input);
     }
     app.insert_resource(ClearColor(Color::srgb(0.075, 0.082, 0.11)))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.74, 0.82, 1.0),
-            brightness: 420.0,
-            ..default()
-        })
+        .insert_resource(default_ambient_light())
         .insert_resource(EguiGlobalSettings {
             auto_create_primary_context: false,
             ..default()
@@ -55,11 +63,12 @@ fn main() {
         .init_resource::<preview::ViewSettings>()
         .init_resource::<preview::AnimationPreview>()
         .register_type::<scene::PrimitiveKind>()
+        .register_type::<GlobalAmbientLight>()
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "VORBE — My Very Own Rust Bevy Engine".into(),
+                        title: format!("{APP_NAME} {APP_VERSION}"),
                         resolution: WindowResolution::new(1200, 800),
                         resize_constraints: WindowResizeConstraints {
                             min_width: 960.0,
@@ -74,6 +83,17 @@ fn main() {
                     unapproved_path_mode: UnapprovedPathMode::Allow,
                     ..default()
                 }),
+        )
+        .insert_gizmo_config(
+            scene::TransformGizmos,
+            GizmoConfig {
+                depth_bias: -1.0,
+                line: bevy::gizmos::config::GizmoLineConfig {
+                    width: 3.0,
+                    ..default()
+                },
+                ..default()
+            },
         )
         .add_plugins(EguiPlugin::default())
         .add_observer(scene_store::scene_ready)
@@ -148,11 +168,7 @@ fn open_cli_asset(mut state: ResMut<ViewerState>, mut project: ResMut<project::P
         if arg == "--project" {
             if let Some(path) = args.next() {
                 match project.open_folder(std::path::Path::new(&path)) {
-                    Ok(_) => {
-                        let root = project
-                            .root()
-                            .expect("project was just opened")
-                            .to_path_buf();
+                    Ok(root) => {
                         state.project_dir = root.clone();
                         state.project_root = root;
                         state.refresh_project_assets();
