@@ -212,6 +212,9 @@ pub fn editor_ui(
     for error in world.documents.poll() {
         state.log(error);
     }
+    if state.show_game_settings {
+        draw_game_settings(ctx, &mut state, &mut world);
+    }
     if state.show_animation {
         draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
     }
@@ -289,6 +292,7 @@ fn select_project(
                 let ids = collect_editor_ids(queries);
                 clear_scene(state, &mut world.commands, &ids);
             }
+            state.show_game_settings = false;
             state.project_root = root.clone();
             state.project_dir = root.clone();
             state.refresh_project_assets();
@@ -716,36 +720,26 @@ fn draw_game_controls(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut Ed
             if let Err(error) = world.game.stop() {
                 state.log(error);
             }
-        } else if let Some(root) = world.project.root()
-            && (world.game.executable(root).is_some() || choose_game(root, &mut world.game))
-        {
-            match world.game.start(root) {
-                Ok(message) => state.log(message),
-                Err(error) => {
-                    state.log(error);
-                    state.show_content = true;
-                    state.bottom_tab = BottomTab::Console;
-                }
+        } else if let Some(root) = world.project.root() {
+            if world.game.executable(root).is_some() {
+                start_game(root, state, &mut world.game);
+            } else {
+                open_game_settings(root, state, &world.game);
             }
         }
     }
-    ui.menu_button("\u{e228}", |ui| {
-        if let Some(root) = world.project.root() {
-            ui.strong("Bevy game");
-            if let Some(executable) = world.game.executable(root) {
-                ui.label(executable.display().to_string());
-            }
-            if ui
-                .add_enabled(!running, egui::Button::new("Choose game executable…"))
-                .clicked()
-            {
-                choose_game(root, &mut world.game);
-                ui.close();
-            }
-        }
-    })
-    .response
-    .on_hover_text("Game launch settings");
+    if icon_button(
+        ui,
+        "\u{e228}",
+        "Game launch settings",
+        !running,
+        state.show_game_settings,
+    )
+    .clicked()
+        && let Some(root) = world.project.root()
+    {
+        open_game_settings(root, state, &world.game);
+    }
     if icon_button(
         ui,
         "\u{e792}",
@@ -770,16 +764,80 @@ fn draw_game_controls(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut Ed
     }
 }
 
-fn choose_game(root: &std::path::Path, game: &mut crate::game_runner::GameRunner) -> bool {
-    let Some(executable) = rfd::FileDialog::new()
-        .set_title("Choose the built Bevy game")
-        .set_directory(root)
-        .pick_file()
-    else {
-        return false;
+fn open_game_settings(
+    root: &std::path::Path,
+    state: &mut ViewerState,
+    game: &crate::game_runner::GameRunner,
+) {
+    state.game_path_input = game
+        .executable(root)
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+    state.show_game_settings = true;
+}
+
+fn start_game(
+    root: &std::path::Path,
+    state: &mut ViewerState,
+    game: &mut crate::game_runner::GameRunner,
+) -> bool {
+    match game.start(root) {
+        Ok(message) => {
+            state.log(message);
+            true
+        }
+        Err(error) => {
+            state.log(error);
+            state.show_content = true;
+            state.bottom_tab = BottomTab::Console;
+            false
+        }
+    }
+}
+
+fn draw_game_settings(ctx: &egui::Context, state: &mut ViewerState, world: &mut EditorWorld) {
+    let Some(root) = world.project.root() else {
+        return;
     };
-    game.choose(root, executable);
-    true
+    let mut open = state.show_game_settings;
+    let mut play = false;
+    let mut apply = false;
+    egui::Window::new("Bevy game")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(430.0)
+        .anchor(egui::Align2::RIGHT_TOP, [-12.0, 80.0])
+        .show(ctx, |ui| {
+            ui.label("Executable built for this project");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.game_path_input)
+                    .hint_text("Executable path relative to the project or absolute")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Browse…").clicked()
+                    && let Some(executable) = rfd::FileDialog::new()
+                        .set_title("Choose the built Bevy game")
+                        .set_directory(root)
+                        .pick_file()
+                {
+                    state.game_path_input = executable.to_string_lossy().into_owned();
+                }
+                let ready = !state.game_path_input.trim().is_empty() && !world.game.running();
+                apply = ui
+                    .add_enabled(ready, egui::Button::new("Use executable"))
+                    .clicked();
+                play = ui
+                    .add_enabled(ready, egui::Button::new("Play game"))
+                    .clicked();
+            });
+        });
+    if apply || play {
+        world.game.choose(root, state.game_path_input.trim().into());
+        if apply || start_game(root, state, &mut world.game) {
+            open = false;
+        }
+    }
+    state.show_game_settings = open;
 }
 
 fn draw_animation_transport(ui: &mut egui::Ui, preview: &mut crate::preview::AnimationPreview) {

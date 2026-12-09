@@ -55,11 +55,13 @@ impl GameRunner {
         if self.running() {
             return Err("The game is already running".into());
         }
-        let executable = self
+        let selection = self
             .executable(project)
-            .ok_or("Choose the executable built for this Bevy project")?
+            .ok_or("Choose the executable built for this Bevy project")?;
+        let executable = project
+            .join(selection)
             .canonicalize()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("Cannot open {}: {error}", selection.display()))?;
         if std::env::current_exe()
             .ok()
             .and_then(|path| path.canonicalize().ok())
