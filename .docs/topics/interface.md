@@ -1,6 +1,6 @@
 # Interface
 
-A barra superior mantém o gradiente azul e roxo do VORBE. A primeira linha reúne os menus. Na segunda, os controles de painéis ficam à esquerda, e a reprodução fica à direita. O grupo de reprodução tem botões separados para iniciar, pausar, parar e reiniciar o clipe. O ícone de filme abre os controles de clipe e o ícone de órbita alterna a rotação automática da câmera.
+A barra superior mantém o gradiente azul e roxo do VORBE. A primeira linha reúne os menus. Na segunda, os controles de painéis ficam à esquerda, e a reprodução fica à direita. A barra superior oferece **Play game** e **Stop game** para o executável Bevy. A janela **Animation preview** tem botões separados para iniciar, pausar, parar e reiniciar o clipe. O ícone de filme abre os controles de clipe e o ícone de órbita alterna a rotação automática da câmera.
 
 A hierarquia à esquerda exibe as raízes e os descendentes da cena. A coluna de olhos permanece alinhada à direita em todos os níveis. O olho aberto indica visibilidade, o olho riscado rosa indica ocultação local e o olho riscado âmbar indica ocultação herdada. O inspector permite escolher entre Inherit, Visible e Hidden. Use a seta de cada entidade para abrir ou recolher seus filhos e itens vinculados, como malha, material e transformação. Pelo menu de contexto de uma primitiva ou raiz de asset, **Add child** cria uma entidade filha. Os vínculos são preservados no documento de cena.
 
@@ -8,7 +8,7 @@ O explorador Content tem um painel lateral de pastas e um caminho clicável. Os 
 
 Duplo clique abre modelos e imagens suportados no viewport e outros arquivos no editor externo. Configure `VORBE_EDITOR` com o caminho do executável desejado. Sem essa variável, o aplicativo usa a associação de arquivos do sistema.
 
-A aba Import reúne navegação e alcance da câmera. A aba Lighting controla o sol e o ambiente. O inspector à direita permite ajustar transformação e parâmetros de StandardMaterial.
+A aba Import reúne navegação e alcance da câmera. No inspetor à direita, **Resources → Lighting** reúne luz ambiente, luzes direcionais da cena e sol de estúdio. O **Components** permite ajustar a transformação das entidades e parâmetros de StandardMaterial.
 
 ## Painéis redimensionáveis
 
@@ -33,8 +33,12 @@ O estado da conexão combina texto e ícone. As cores de pasta acompanham nomes,
 
 ## Prévias de cena
 
-Ao iniciar, crie ou abra uma pasta de projeto. O VORBE prepara `assets/` e `scenes/`; no navegador Project, **Import…** copia arquivos ou pastas para `assets/` sem sobrescrever itens. No menu File, **New scene**, **Save scene** e **Open scene or asset…** trabalham com cenas serializadas do Bevy (`.scn` / `.scn.ron`), modelos GLTF/GLB e imagens. Cenas Rust não são executadas pelo VORBE; componentes customizados precisam estar registrados e disponíveis no editor. A seção World mede o tamanho ocupado pelos meshes. Max dimension é uma referência usada no aviso do painel. Frame world ajusta o alvo e a distância da câmera de acordo com a medida.
+Ao iniciar, crie ou abra uma pasta de projeto. O explorador começa na raiz escolhida. A pasta `assets/` é opcional e **Import…** copia arquivos ou pastas para o diretório aberto no explorador, preservando arquivos existentes. No menu File, **New scene**, **Save scene** e **Open scene or asset…** trabalham com cenas serializadas do Bevy (`.scn` / `.scn.ron`), modelos GLTF/GLB e imagens. Cenas Rust não são executadas pelo VORBE; componentes customizados precisam estar registrados e disponíveis no editor. Abra **Resources → World rendering** para medir o tamanho ocupado pelos meshes e ajustar a distância da câmera. **Size warning** define a referência usada no aviso do painel. Frame world ajusta o alvo e a distância da câmera de acordo com a medida.
 
-Use X, Y e Z no gizmo para alternar as vistas Right, Top e Front. Perspective recupera a orientação inicial. Ao selecionar um objeto 3D, use W para translação, E para rotação ou R para escala. O eixo verde Y permite mover para cima e para baixo quando travado com Y.
+Use X, Y e Z no gizmo para alternar as vistas Right, Top e Front. Perspective recupera a orientação inicial. Ao selecionar um objeto 3D, use W para translação, E para rotação ou R para escala. O eixo verde Y permite mover para cima e para baixo quando travado com Y. Os eixos e anéis de transformação são desenhados sobre a geometria para continuar visíveis dentro de objetos altos ou largos.
 
-No menu Gravity da barra superior, escolha um objeto acima do plano, configure Floor Y e use Drop selected. O teste termina quando a caixa do mesh toca o plano. Restore volta à posição inicial e Keep position guarda a posição atual. As demais entidades permanecem no lugar. O Console fornece as mesmas operações básicas por texto. [Guia MCP](../mcp.md)
+Em **Resources → Gravity preview**, selecione um objeto acima do plano, configure **Floor Y** e use **Drop selected**. Lighting, World rendering e Gravity preview abrem e fecham separadamente. O teste termina quando a caixa do mesh toca o plano. Restore volta à posição inicial e Keep position guarda a posição atual. As demais entidades permanecem no lugar. O Console fornece as mesmas operações básicas por texto. [Guia MCP](../mcp.md)
+
+## Executar o jogo
+
+Na primeira vez, **Play game** abre as configurações do executável. Digite o caminho absoluto ou relativo à raiz do projeto ou use **Browse…**. **Use executable** guarda a escolha durante a sessão. **Play game** abre a janela do jogo Bevy. Ao fechar o jogo, o **Console** mostra as mensagens do processo e o resultado da execução.
