@@ -78,6 +78,7 @@ pub struct EditorWorld<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     agent: Res<'w, AgentSession>,
     documents: ResMut<'w, crate::documents::Documents>,
+    game: ResMut<'w, crate::game_runner::GameRunner>,
     project: ResMut<'w, crate::project::ProjectSession>,
     preview: ResMut<'w, crate::preview::AnimationPreview>,
     view_settings: ResMut<'w, crate::preview::ViewSettings>,
@@ -688,78 +689,119 @@ fn draw_top_bar(
                     paint_text(ui.painter(), title.left_center(), egui::Align2::LEFT_CENTER, scene, 12.0, TEXT, title.width());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
-                        draw_transport(ui, state, &mut world.preview);
-                        let status = world.world_preview.gravity_status();
-                        let label = if world.world_preview.testing() { format!("Gravity · {status}") } else { "Gravity".into() };
-                        ui.menu_button(label, |ui| draw_gravity_controls(ui, state, world));
+                        draw_game_controls(ui, state, world);
                     });
                 });
             });
         });
 }
 
-fn draw_transport(
-    ui: &mut egui::Ui,
-    state: &mut ViewerState,
-    preview: &mut crate::preview::AnimationPreview,
-) {
-    egui::Frame::new()
-        .fill(Color32::from_black_alpha(106))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(4, 1))
-        .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(188.0, 26.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let can_play = !preview.clips.is_empty() && preview.targets > 0;
-                    if icon_button(ui, "\u{e3d0}", "Play animation", can_play, preview.playing)
-                        .clicked()
-                    {
-                        preview.playing = true;
-                    }
-                    if icon_button(ui, "\u{e39e}", "Pause animation", can_play, false).clicked() {
-                        preview.playing = false;
-                    }
-                    if icon_button(ui, "\u{e46c}", "Stop and return to start", can_play, false)
-                        .clicked()
-                    {
-                        preview.playing = false;
-                        preview.restart = true;
-                        preview.seek = Some(0.0);
-                    }
-                    if icon_button(ui, "\u{e038}", "Restart animation", can_play, false).clicked() {
-                        preview.playing = true;
-                        preview.restart = true;
-                        preview.seek = Some(0.0);
-                    }
-                    ui.separator();
-                    if icon_button(
-                        ui,
-                        "\u{e792}",
-                        "Animation controls",
-                        true,
-                        state.show_animation,
-                    )
-                    .clicked()
-                    {
-                        state.show_animation = !state.show_animation;
-                    }
-                    if icon_button(
-                        ui,
-                        "\u{e036}",
-                        "Orbit camera automatically (Space)",
-                        state.kind == ContentKind::Model3d,
-                        state.playing,
-                    )
-                    .clicked()
-                    {
-                        state.playing = !state.playing;
-                    }
-                },
-            );
-        });
+fn draw_game_controls(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
+    let running = world.game.running();
+    let label = if running {
+        "\u{e46c} Stop game"
+    } else {
+        "\u{e3d0} Play game"
+    };
+    let tint = if running {
+        Color32::from_rgb(245, 153, 166)
+    } else {
+        Color32::from_rgb(148, 240, 194)
+    };
+    if ui
+        .button(egui::RichText::new(label).strong().color(tint))
+        .clicked()
+    {
+        if running {
+            if let Err(error) = world.game.stop() {
+                state.log(error);
+            }
+        } else if let Some(root) = world.project.root()
+            && (world.game.executable(root).is_some() || choose_game(root, &mut world.game))
+        {
+            match world.game.start(root) {
+                Ok(message) => state.log(message),
+                Err(error) => {
+                    state.log(error);
+                    state.show_content = true;
+                    state.bottom_tab = BottomTab::Console;
+                }
+            }
+        }
+    }
+    ui.menu_button("\u{e228}", |ui| {
+        if let Some(root) = world.project.root() {
+            ui.strong("Bevy game");
+            if let Some(executable) = world.game.executable(root) {
+                ui.label(executable.display().to_string());
+            }
+            if ui
+                .add_enabled(!running, egui::Button::new("Choose game executable…"))
+                .clicked()
+            {
+                choose_game(root, &mut world.game);
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text("Game launch settings");
+    if icon_button(
+        ui,
+        "\u{e792}",
+        "Animation preview",
+        true,
+        state.show_animation,
+    )
+    .clicked()
+    {
+        state.show_animation = !state.show_animation;
+    }
+    if icon_button(
+        ui,
+        "\u{e036}",
+        "Orbit camera automatically (Space)",
+        state.kind == ContentKind::Model3d,
+        state.playing,
+    )
+    .clicked()
+    {
+        state.playing = !state.playing;
+    }
+}
+
+fn choose_game(root: &std::path::Path, game: &mut crate::game_runner::GameRunner) -> bool {
+    let Some(executable) = rfd::FileDialog::new()
+        .set_title("Choose the built Bevy game")
+        .set_directory(root)
+        .pick_file()
+    else {
+        return false;
+    };
+    game.choose(root, executable);
+    true
+}
+
+fn draw_animation_transport(ui: &mut egui::Ui, preview: &mut crate::preview::AnimationPreview) {
+    ui.horizontal(|ui| {
+        let enabled = preview.targets > 0;
+        if icon_button(ui, "\u{e3d0}", "Play clip", enabled, preview.playing).clicked() {
+            preview.playing = true;
+        }
+        if icon_button(ui, "\u{e39e}", "Pause clip", enabled, false).clicked() {
+            preview.playing = false;
+        }
+        if icon_button(ui, "\u{e46c}", "Stop clip", enabled, false).clicked() {
+            preview.playing = false;
+            preview.restart = true;
+            preview.seek = Some(0.0);
+        }
+        if icon_button(ui, "\u{e038}", "Restart clip", enabled, false).clicked() {
+            preview.playing = true;
+            preview.restart = true;
+            preview.seek = Some(0.0);
+        }
+    });
 }
 
 fn agent_appearance(connection: Connection) -> (&'static str, Color32) {
@@ -892,7 +934,6 @@ fn draw_bottom_panel(
                 for (tab, label) in [
                     (BottomTab::Project, "\u{e24a} Content"),
                     (BottomTab::Assets, "\u{e466} Scene assets"),
-                    (BottomTab::World, "World"),
                     (BottomTab::Console, "\u{eae8} Console"),
                 ] {
                     if ui
@@ -970,7 +1011,6 @@ fn draw_bottom_panel(
                         }
                     }
                 }
-                BottomTab::World => draw_world_panel(ui, world),
                 BottomTab::Assets => {
                     egui::ScrollArea::horizontal()
                         .id_salt("active_assets_scroll")
@@ -1047,7 +1087,18 @@ fn draw_bottom_panel(
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             for line in &state.console_logs {
-                                ui.label(egui::RichText::new(line).monospace().small().color(TEXT));
+                                let color = if line.starts_with("[Game stderr]")
+                                    || line.starts_with("[Editor ERROR]")
+                                {
+                                    Color32::from_rgb(245, 153, 166)
+                                } else if line.starts_with("[Editor WARN]") {
+                                    Color32::from_rgb(246, 197, 139)
+                                } else {
+                                    TEXT
+                                };
+                                ui.label(
+                                    egui::RichText::new(line).monospace().small().color(color),
+                                );
                             }
                         });
                 }
@@ -1161,26 +1212,6 @@ fn run_local_command(world: &mut World, line: &str) -> String {
         .unwrap_or_else(|error| error)
 }
 
-fn core_icon(ui: &mut egui::Ui, name: &'static str, png: &'static [u8], color: Color32) {
-    let key = Id::new(("phosphor_core_icon", name));
-    let cached = ui.data(|data| data.get_temp::<egui::TextureHandle>(key));
-    let texture = cached.unwrap_or_else(|| {
-        let image = image::load_from_memory(png)
-            .expect("Embedded Phosphor raster")
-            .into_rgba8();
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        );
-        let texture = ui
-            .ctx()
-            .load_texture(name, image, egui::TextureOptions::LINEAR);
-        ui.data_mut(|data| data.insert_temp(key, texture.clone()));
-        texture
-    });
-    ui.add(egui::Image::new((texture.id(), Vec2::splat(17.0))).tint(color));
-}
-
 fn draw_studio_lighting(
     ui: &mut egui::Ui,
     state: &mut ViewerState,
@@ -1235,67 +1266,41 @@ fn draw_scene_sun_controls(ui: &mut egui::Ui, light: &mut DirectionalLight) -> b
     intensity || shadows || color_changed
 }
 
-fn draw_world_panel(ui: &mut egui::Ui, world: &mut EditorWorld) {
-    egui::ScrollArea::vertical()
-        .id_salt("world_settings")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                core_icon(
-                    ui,
-                    "planet",
-                    include_bytes!("../assets/icons/planet.png"),
-                    BLUE,
-                );
-                ui.heading("World bounds");
+fn draw_world_controls(ui: &mut egui::Ui, world: &mut EditorWorld) {
+    ui.add(egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0).text("Draw distance"))
+        .on_hover_text("Maximum camera distance in world units");
+    ui.add(
+        egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
+            .logarithmic(true)
+            .text("Size warning"),
+    )
+    .on_hover_text("Maximum reference dimension in world units");
+    ui.horizontal_wrapped(|ui| {
+        let measure = ui.button("Measure").clicked();
+        let fit = ui.button("Frame world").clicked();
+        if measure || fit {
+            world.commands.queue(move |world: &mut World| {
+                world_tools::inspect_world(world, fit);
             });
-            ui.add(
-                egui::Slider::new(&mut world.view_settings.far, 10.0..=5000.0)
-                    .text("Camera view distance (units)"),
+        }
+    });
+    if let Some(bounds) = world.world_preview.last_bounds {
+        let size = bounds.size();
+        ui.label(format!(
+            "{:.2} × {:.2} × {:.2} units",
+            size.x, size.y, size.z
+        ));
+        if bounds.exceeds(world.world_preview.max_size) {
+            ui.colored_label(
+                Color32::from_rgb(249, 184, 134),
+                "Exceeds the size warning threshold",
             );
-            ui.add(
-                egui::Slider::new(&mut world.world_preview.max_size, 1.0..=50_000.0)
-                    .logarithmic(true)
-                    .text("Size warning threshold (units)"),
-            );
-            ui.horizontal(|ui| {
-                let measure = ui.button("Measure").clicked();
-                let fit = ui.button("Frame world").clicked();
-                if measure || fit {
-                    world.commands.queue(move |world: &mut World| {
-                        world_tools::inspect_world(world, fit);
-                    });
-                }
-            });
-            if let Some(bounds) = world.world_preview.last_bounds {
-                let size = bounds.size();
-                ui.label(format!(
-                    "{:.2} × {:.2} × {:.2} units",
-                    size.x, size.y, size.z
-                ));
-                if bounds.exceeds(world.world_preview.max_size) {
-                    ui.colored_label(
-                        Color32::from_rgb(249, 184, 134),
-                        "Exceeds the max dimension",
-                    );
-                }
-            } else {
-                ui.label(egui::RichText::new("Measure the loaded 3D meshes").color(MUTED));
-            }
-        });
+        }
+    }
 }
 
 fn draw_gravity_controls(ui: &mut egui::Ui, state: &ViewerState, world: &mut EditorWorld) {
-    ui.set_min_width(254.0);
-    ui.horizontal(|ui| {
-        core_icon(
-            ui,
-            "arrow-down",
-            include_bytes!("../assets/icons/arrow-down.png"),
-            Color32::from_rgb(109, 223, 188),
-        );
-        ui.strong("Gravity preview");
-        ui.label(world.world_preview.gravity_status());
-    });
+    ui.label(world.world_preview.gravity_status());
     let testing = world.world_preview.testing();
     ui.add_enabled(
         !testing,
@@ -1738,16 +1743,36 @@ fn draw_resources_tab(
     world: &mut EditorWorld,
     queries: &mut EditorQueries,
 ) {
-    ui.spacing_mut().slider_width = (ui.available_width() - 122.0).clamp(54.0, 144.0);
-    ui.horizontal(|ui| {
-        core_icon(
-            ui,
-            "sun",
-            include_bytes!("../assets/icons/sun.png"),
-            Color32::from_rgb(249, 202, 125),
-        );
-        ui.heading("Lighting");
+    ui.spacing_mut().slider_width = (ui.available_width() - 148.0).clamp(48.0, 124.0);
+    egui::CollapsingHeader::new("Lighting")
+        .default_open(true)
+        .show(ui, |ui| draw_lighting_resources(ui, state, world, queries));
+    egui::CollapsingHeader::new("World rendering").show(ui, |ui| draw_world_controls(ui, world));
+    egui::CollapsingHeader::new("Gravity preview")
+        .show(ui, |ui| draw_gravity_controls(ui, state, world));
+    egui::CollapsingHeader::new("Viewport background").show(ui, |ui| {
+        let color = world.clear_color.0.to_srgba();
+        let mut rgb = [color.red, color.green, color.blue];
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            world.clear_color.0 = Color::srgb(rgb[0], rgb[1], rgb[2]);
+        }
     });
+    egui::CollapsingHeader::new("Viewport camera").show(ui, |ui| {
+        vector3_fields(ui, &mut state.camera.target, 0.05);
+        ui.add(egui::Slider::new(&mut state.camera.distance, 0.25..=200.0).text("Distance"));
+        ui.add(egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0).text("Fly speed"));
+        if ui.small_button("Reset Camera").clicked() {
+            state.camera = Default::default();
+        }
+    });
+}
+
+fn draw_lighting_resources(
+    ui: &mut egui::Ui,
+    state: &mut ViewerState,
+    world: &mut EditorWorld,
+    queries: &mut EditorQueries,
+) {
     egui::CollapsingHeader::new("Ambient light")
         .default_open(true)
         .show(ui, |ui| {
@@ -1798,23 +1823,6 @@ fn draw_resources_tab(
         .show(ui, |ui| {
             draw_studio_lighting(ui, state, &mut world.view_settings)
         });
-
-    ui.separator();
-    egui::CollapsingHeader::new("Viewport background").show(ui, |ui| {
-        let color = world.clear_color.0.to_srgba();
-        let mut rgb = [color.red, color.green, color.blue];
-        if ui.color_edit_button_rgb(&mut rgb).changed() {
-            world.clear_color.0 = Color::srgb(rgb[0], rgb[1], rgb[2]);
-        }
-    });
-    egui::CollapsingHeader::new("Viewport camera").show(ui, |ui| {
-        vector3_fields(ui, &mut state.camera.target, 0.05);
-        ui.add(egui::Slider::new(&mut state.camera.distance, 0.25..=200.0).text("Distance"));
-        ui.add(egui::Slider::new(&mut state.camera.fly_speed, 0.5..=60.0).text("Fly speed"));
-        if ui.small_button("Reset Camera").clicked() {
-            state.camera = Default::default();
-        }
-    });
 }
 
 fn draw_systems_tab(
@@ -2475,6 +2483,7 @@ fn draw_animation_window(
                 ui.label("Open a GLTF/GLB containing animation clips.");
                 return;
             }
+            draw_animation_transport(ui, preview);
             let previous = preview.selected;
             egui::ComboBox::from_id_salt("animation_clip")
                 .selected_text(&preview.clips[preview.selected].0)

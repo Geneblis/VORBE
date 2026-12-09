@@ -87,7 +87,6 @@ pub enum BottomTab {
     #[default]
     Project,
     Assets,
-    World,
     Console,
     Agents,
 }
@@ -233,7 +232,11 @@ impl ViewerState {
     pub fn log(&mut self, message: impl Into<String>) {
         let msg = message.into();
         self.status = msg.clone();
-        self.console_logs.push(format!("[VORBE] {msg}"));
+        self.push_console(format!("[VORBE] {msg}"));
+    }
+
+    pub fn push_console(&mut self, line: String) {
+        self.console_logs.push(line);
         if self.console_logs.len() > 200 {
             let drain_count = self.console_logs.len() - 200;
             self.console_logs.drain(0..drain_count);

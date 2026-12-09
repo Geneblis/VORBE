@@ -2,7 +2,9 @@ mod bridge;
 mod camera;
 mod content_browser;
 mod documents;
+mod editor_logs;
 mod folder_colors;
+mod game_runner;
 mod history;
 mod preview;
 mod project;
@@ -16,6 +18,7 @@ use bevy::{
     asset::{AssetPlugin, UnapprovedPathMode},
     camera::{CameraOutputMode, visibility::RenderLayers},
     gizmos::{AppGizmoBuilder, config::GizmoConfig},
+    log::LogPlugin,
     prelude::*,
     render::render_resource::BlendState,
     window::WindowResolution,
@@ -31,7 +34,7 @@ use crate::{
     ui::editor_ui,
 };
 
-const APP_NAME: &str = "Vorp Engine";
+const APP_NAME: &str = "VORBE";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn default_ambient_light() -> GlobalAmbientLight {
@@ -60,12 +63,17 @@ fn main() {
         .init_resource::<history::History>()
         .init_resource::<world_tools::WorldPreview>()
         .init_resource::<documents::Documents>()
+        .init_resource::<game_runner::GameRunner>()
         .init_resource::<preview::ViewSettings>()
         .init_resource::<preview::AnimationPreview>()
         .register_type::<scene::PrimitiveKind>()
         .register_type::<GlobalAmbientLight>()
         .add_plugins(
             DefaultPlugins
+                .set(LogPlugin {
+                    custom_layer: editor_logs::layer,
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: format!("{APP_NAME} {APP_VERSION}"),
@@ -99,6 +107,10 @@ fn main() {
         .add_observer(scene_store::scene_ready)
         .add_systems(Startup, (setup_viewport, open_cli_asset))
         .add_systems(Update, bridge::process)
+        .add_systems(
+            Update,
+            (game_runner::update_game, editor_logs::update_editor_logs),
+        )
         .add_systems(
             Update,
             (
