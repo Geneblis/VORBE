@@ -135,6 +135,11 @@ pub struct ViewerState {
     pub kind: ContentKind,
     pub root: Option<Entity>,
     pub selected: Option<Entity>,
+    pub additional_selection: Vec<Entity>,
+    pub selection_mode: bool,
+    pub drag_origins: Vec<(Entity, Transform)>,
+    pub drag_delta: Vec2,
+    pub snap: bool,
     pub status: String,
     pub camera: CameraRig,
     pub tool: EditorTool,
@@ -186,6 +191,11 @@ impl Default for ViewerState {
             kind: ContentKind::Empty,
             root: None,
             selected: None,
+            additional_selection: Vec::new(),
+            selection_mode: false,
+            drag_origins: Vec::new(),
+            drag_delta: Vec2::ZERO,
+            snap: false,
             status: "Choose or create a project to begin".into(),
             camera: CameraRig::default(),
             tool: EditorTool::Select,
@@ -233,6 +243,31 @@ impl Default for ViewerState {
 }
 
 impl ViewerState {
+    pub fn select(&mut self, entity: Option<Entity>) {
+        self.selected = entity;
+        self.additional_selection.clear();
+    }
+
+    pub fn selected_entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.selected
+            .into_iter()
+            .chain(self.additional_selection.iter().copied())
+    }
+
+    pub fn toggle_selection(&mut self, entity: Entity) {
+        if self.selected == Some(entity) {
+            self.selected = self.additional_selection.pop();
+        } else if let Some(index) = self
+            .additional_selection
+            .iter()
+            .position(|&other| other == entity)
+        {
+            self.additional_selection.remove(index);
+        } else if let Some(active) = self.selected.replace(entity) {
+            self.additional_selection.push(active);
+        }
+    }
+
     pub fn log(&mut self, message: impl Into<String>) {
         let msg = message.into();
         self.status = msg.clone();
@@ -447,9 +482,10 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
     state.history_epoch = state.history_epoch.wrapping_add(1);
     state.display_name.clear();
     state.kind = ContentKind::Empty;
-    state.selected = None;
+    state.select(None);
     state.playing = false;
     state.drag = ViewportDrag::None;
+    state.drag_origins.clear();
     state.camera = CameraRig::default();
     state.log("Scene cleared");
 }
@@ -507,7 +543,7 @@ pub fn load_asset(
                 .id();
             state.kind = ContentKind::Model3d;
             state.root = Some(root);
-            state.selected = Some(root);
+            state.select(Some(root));
             state.log(format!("Loaded 3D scene: {}", path.display()));
         }
         ContentKind::Image2d => {
@@ -526,7 +562,7 @@ pub fn load_asset(
                 .id();
             state.kind = ContentKind::Image2d;
             state.root = Some(root);
-            state.selected = Some(root);
+            state.select(Some(root));
             state.log(format!("Loaded 2D image: {}", path.display()));
         }
         ContentKind::Empty => {}
@@ -646,7 +682,7 @@ pub fn spawn_primitive(
     };
 
     commands.entity(entity).insert(kind);
-    state.selected = Some(entity);
+    state.select(Some(entity));
     state.log(format!("Spawned {kind:?} (#{idx})"));
     entity
 }
@@ -984,9 +1020,63 @@ fn draw_tool_gizmo<Config: GizmoConfigGroup>(
     }
 }
 
+pub fn snap_transform(tool: EditorTool, original: &Transform, next: &mut Transform) {
+    let snap = |delta: Vec3, step: f32| (delta / step).round() * step;
+    match tool {
+        EditorTool::Select => {}
+        EditorTool::Move => {
+            next.translation =
+                original.translation + snap(next.translation - original.translation, 0.5);
+        }
+        EditorTool::Rotate => {
+            let rotation = next.rotation * original.rotation.inverse();
+            let (axis, angle) = rotation.to_axis_angle();
+            let step = 15.0_f32.to_radians();
+            next.rotation = (Quat::from_axis_angle(axis, (angle / step).round() * step)
+                * original.rotation)
+                .normalize();
+        }
+        EditorTool::Scale => {
+            next.scale = (original.scale + snap(next.scale - original.scale, 0.1))
+                .clamp(Vec3::splat(0.01), Vec3::splat(1000.0));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gizmo_snap_keeps_the_starting_offset_and_locks_untouched_axes() {
+        let origin = Transform::from_xyz(0.2, 1.1, -0.3);
+        let mut next = origin;
+        next.translation.x += 0.73;
+        snap_transform(EditorTool::Move, &origin, &mut next);
+        assert!(
+            next.translation
+                .abs_diff_eq(Vec3::new(0.7, 1.1, -0.3), 1e-5)
+        );
+    }
+
+    #[test]
+    fn ctrl_toggle_promotes_an_active_entity_and_resets_on_regular_selection() {
+        let mut world = World::new();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let mut state = ViewerState::default();
+        state.select(Some(first));
+        state.toggle_selection(second);
+        assert_eq!(
+            state.selected_entities().collect::<Vec<_>>(),
+            [second, first]
+        );
+        state.toggle_selection(second);
+        assert_eq!(state.selected, Some(first));
+        state.toggle_selection(second);
+        state.select(Some(first));
+        assert_eq!(state.selected_entities().collect::<Vec<_>>(), [first]);
+    }
 
     #[test]
     fn classify_asset_path_handles_supported_and_unknown_extensions() {

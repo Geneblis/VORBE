@@ -578,7 +578,7 @@ pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
             crate::history::record_delete(world, entity);
             let mut state = world.resource_mut::<ViewerState>();
             if state.selected == Some(entity) {
-                state.selected = None;
+                state.select(None);
             }
             if state.root == Some(entity) {
                 state.root = None;
@@ -598,7 +598,7 @@ pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
         "select_entity" | "set_visibility" | "set_transform" => {
             let entity = entity_arg(world, &args["entity"])?;
             match name {
-                "select_entity" => world.resource_mut::<ViewerState>().selected = Some(entity),
+                "select_entity" => world.resource_mut::<ViewerState>().select(Some(entity)),
                 "set_visibility" => {
                     let visible = boolean(args, "visible")?.ok_or("Expected visible boolean")?;
                     let mut visibility = world

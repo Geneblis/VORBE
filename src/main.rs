@@ -6,6 +6,7 @@ mod editor_logs;
 mod folder_colors;
 mod game_runner;
 mod history;
+mod layout;
 mod preview;
 mod project;
 mod scene;

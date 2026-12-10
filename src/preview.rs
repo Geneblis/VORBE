@@ -75,6 +75,7 @@ pub struct AnimationPreview {
     pub playing: bool,
     pub speed: f32,
     pub looping: bool,
+    pub reverse: bool,
     pub position: f32,
     pub seek: Option<f32>,
     pub restart: bool,
@@ -93,6 +94,7 @@ impl Default for AnimationPreview {
             playing: false,
             speed: 1.0,
             looping: true,
+            reverse: false,
             position: 0.0,
             seek: None,
             restart: false,
@@ -162,6 +164,17 @@ pub fn update_animations(
         Some((entity, path.path().to_path_buf()))
     });
     if source != preview.source {
+        if let Some((previous, _)) = &preview.source
+            && let Some(graph) = &preview.graph
+        {
+            for entity in std::iter::once(*previous).chain(children.iter_descendants(*previous)) {
+                if let Ok((mut player, Some(active))) = players.get_mut(entity)
+                    && active.0 == *graph
+                {
+                    player.stop_all();
+                }
+            }
+        }
         *preview = AnimationPreview::default();
         preview.source = source.clone();
         if let Some((_, path)) = source {
@@ -219,14 +232,18 @@ pub fn update_animations(
         }
         let active = player.play(node);
         active
-            .set_speed(preview.speed)
+            .set_speed(if preview.reverse {
+                -preview.speed
+            } else {
+                preview.speed
+            })
             .set_repeat(if preview.looping {
                 RepeatAnimation::Forever
             } else {
                 RepeatAnimation::Never
             });
         if let Some(time) = preview.seek {
-            active.seek_to(time);
+            active.set_seek_time(time);
         }
         if preview.playing {
             active.resume();

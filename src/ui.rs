@@ -11,6 +11,7 @@ use crate::{
     bridge::{AgentSession, Connection},
     camera::{CameraPreset, EditorCamera2d, EditorCamera3d, ray_aabb_hit},
     content_browser::ContentBrowser,
+    layout::LayoutPreferences,
     scene::{
         AxisLock, BottomTab, ContentKind, EditorEntity, EditorTool, PrimitiveKind, RightBottomTab,
         RightTopTab, ViewerState, ViewportDrag, apply_tool_drag, clear_scene, delete_selected,
@@ -117,6 +118,7 @@ pub fn editor_ui(
     mut queries: EditorQueries,
     mut styled: Local<bool>,
     mut browser: Local<ContentBrowser>,
+    mut layout: Local<LayoutPreferences>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     if !*styled {
@@ -129,6 +131,7 @@ pub fn editor_ui(
         draw_project_start_screen(ctx, &mut state, &mut world, &mut queries);
         return Ok(());
     }
+    layout.load_project(&mut state);
     if let Some(path) = world.project.pending_open.take() {
         open_project_item(path, &mut state, &mut world, &queries);
     }
@@ -220,6 +223,9 @@ pub fn editor_ui(
     }
     state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
     draw_help_window(ctx, &mut state);
+    if !ctx.input(|input| input.pointer.any_down()) {
+        layout.save_if_changed(&mut state);
+    }
 
     Ok(())
 }
@@ -596,6 +602,7 @@ fn draw_top_bar(
                         ui.checkbox(&mut state.show_grid, "Grid (G)");
                         ui.checkbox(&mut state.show_axes, "World axes");
                         ui.checkbox(&mut state.show_gizmos, "Transform gizmos");
+                        ui.checkbox(&mut state.snap, "Snap gizmos");
                         ui.separator();
                         for (label, preset) in [
                             ("Perspective", CameraPreset::Perspective),
@@ -1097,7 +1104,7 @@ fn draw_bottom_panel(
                                         )
                                         .clicked()
                                         {
-                                            state.selected = Some(entity);
+                                            state.select(Some(entity));
                                         }
                                     }
                                 }
@@ -1455,6 +1462,8 @@ fn draw_scene_panel(
                         ui.menu_button("\u{e3d4}  Add Entity", |ui| {
                             draw_spawn_menu(ui, state, world, None);
                         });
+                        ui.toggle_value(&mut state.selection_mode, "Multi")
+                            .on_hover_text("Toggle entities in the selection");
                     });
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
@@ -1678,6 +1687,14 @@ fn draw_components_tab(
         ui.label(egui::RichText::new("Select an item in the scene tree or viewport").color(MUTED));
         return;
     };
+
+    if !state.additional_selection.is_empty() {
+        ui.label(format!(
+            "{} selected · editing active entity",
+            state.additional_selection.len() + 1
+        ));
+        ui.separator();
+    }
 
     if let Ok((_, _, mut light)) = queries.suns.get_mut(entity) {
         ui.heading("Scene sun");
@@ -2241,6 +2258,25 @@ fn handle_viewport_pointer(
         {
             state.gizmo_axis = state.gizmo_axis.or(axis_lock);
             state.drag = ViewportDrag::Gizmo;
+            state.drag_delta = bevy::prelude::Vec2::ZERO;
+            state.drag_origins = state
+                .selected_entities()
+                .filter_map(|entity| {
+                    let mut parent = entity;
+                    while let Ok((_, _, Some(link), _)) = queries.hierarchy.get(parent) {
+                        parent = link.parent();
+                        if state.selected_entities().any(|selected| selected == parent) {
+                            return None;
+                        }
+                    }
+                    queries
+                        .transforms
+                        .get(entity)
+                        .ok()
+                        .copied()
+                        .map(|origin| (entity, origin))
+                })
+                .collect();
         }
     }
 
@@ -2259,6 +2295,7 @@ fn handle_viewport_pointer(
     };
     if drag_ended {
         state.drag = ViewportDrag::None;
+        state.drag_origins.clear();
     }
 
     if delta != Vec2::ZERO {
@@ -2276,18 +2313,27 @@ fn handle_viewport_pointer(
             }
             ViewportDrag::Zoom => state.camera.zoom_3d(-d.y * 4.0),
             ViewportDrag::Gizmo => {
-                if let Some(entity) = state.selected
-                    && let Ok(mut transform) = queries.transforms.get_mut(entity)
-                {
+                state.drag_delta += d;
+                for &(entity, original) in &state.drag_origins {
+                    let Ok(mut transform) = queries.transforms.get_mut(entity) else {
+                        continue;
+                    };
+                    let mut next = original;
                     apply_tool_drag(
                         state.tool,
-                        &mut transform,
-                        d,
+                        &mut next,
+                        state.drag_delta,
                         state.camera.right(),
                         state.camera.up(),
                         state.camera.distance,
                         state.gizmo_axis,
                     );
+                    if state.snap {
+                        crate::scene::snap_transform(state.tool, &original, &mut next);
+                    }
+                    if *transform != next {
+                        *transform = next;
+                    }
                 }
             }
         }
@@ -2378,10 +2424,10 @@ fn pick_entity_at_cursor(
     }
 
     if let Some((entity, _)) = best_hit {
-        state.selected = Some(entity);
+        state.select(Some(entity));
         state.log(format!("Selected entity {}", entity.index()));
     } else if state.tool == EditorTool::Select {
-        state.selected = None;
+        state.select(None);
     }
 }
 
@@ -2567,7 +2613,24 @@ fn draw_animation_window(
                 preview.seek = Some(position);
             }
             ui.add(egui::Slider::new(&mut preview.speed, 0.05..=3.0).text("Speed"));
-            ui.checkbox(&mut preview.looping, "Loop");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut preview.looping, "Loop");
+                if ui.checkbox(&mut preview.reverse, "Reverse").changed()
+                    && preview.reverse
+                    && preview.position <= 0.0
+                {
+                    preview.seek = Some(duration);
+                }
+            });
+            ui.horizontal(|ui| {
+                let previous = ui.small_button("−1/30 s").clicked();
+                let next = ui.small_button("+1/30 s").clicked();
+                if previous || next {
+                    preview.playing = false;
+                    let delta = if next { 1.0 / 30.0 } else { -1.0 / 30.0 };
+                    preview.seek = Some((preview.position + delta).clamp(0.0, duration));
+                }
+            });
         });
 }
 
@@ -2632,7 +2695,7 @@ fn draw_hierarchy_node(
     let can_expand = has_children || attachments.iter().any(|(present, _)| *present);
     let filtering = !state.scene_filter.trim().is_empty();
     let mut expanded = filtering || context.data(|data| data.get_temp(id).unwrap_or(has_children));
-    let selected = state.selected == Some(entity);
+    let selected = state.selected_entities().any(|selected| selected == entity);
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width().max(1.0), 27.0));
     let eye_strip = Rect::from_min_max(row.right_top() - Vec2::new(31.0, 0.0), row.max);
     let row_body = Rect::from_min_max(row.min, egui::pos2(eye_strip.left(), row.bottom()));
@@ -2647,8 +2710,20 @@ fn draw_hierarchy_node(
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label)
     });
     let response = response.on_hover_text(&label);
-    if response.clicked() || response.double_clicked() {
-        state.selected = Some(entity);
+    if response.clicked() {
+        let additive = ui.input(|input| {
+            input.modifiers.command
+                || input.events.iter().any(|event| {
+                    matches!(event, egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed: false, modifiers
+                } if label_rect.contains(*pos) && modifiers.command)
+                })
+        });
+        if state.selection_mode || additive {
+            state.toggle_selection(entity);
+        } else {
+            state.select(Some(entity));
+        }
     }
     if response.double_clicked() {
         focus_selected(state, &queries.global_transforms);
@@ -2808,7 +2883,7 @@ fn draw_hierarchy_node(
                         )
                         .clicked()
                     {
-                        state.selected = Some(entity);
+                        state.select(Some(entity));
                         state.show_inspector = true;
                         state.right_bottom_tab = RightBottomTab::Components;
                     }

@@ -477,7 +477,7 @@ pub fn finish_scene_load(world: &mut World) {
         state.source_path = None;
         state.display_name = name;
         state.kind = ContentKind::Model3d;
-        state.selected = Some(root);
+        state.select(Some(root));
         state.log(format!("Instantiating {}", path.display()));
     }
     commands.apply(world);

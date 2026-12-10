@@ -296,7 +296,7 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
             let inverse = snapshot(world, entity);
             let mut state = world.resource_mut::<ViewerState>();
             if state.selected == Some(entity) {
-                state.selected = None;
+                state.select(None);
             }
             if state.root == Some(entity) {
                 state.root = None;
@@ -340,7 +340,7 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
             history.remap(&map);
             let new_root = *map.get(&root)?;
             let mut state = world.resource_mut::<ViewerState>();
-            state.selected = Some(new_root);
+            state.select(Some(new_root));
             if scene_root {
                 state.root = Some(new_root);
             }
