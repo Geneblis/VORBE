@@ -7,7 +7,7 @@ use bevy::{
 };
 
 use crate::{
-    scene::{self, ContentKind, EditorEntity, PrimitiveKind, ViewerState},
+    scene::{self, ContentKind, EditorEntity, PrimitiveKind, PrimitiveMaterial, ViewerState},
     world_tools::{WorldPreview, finish_gravity},
 };
 
@@ -166,6 +166,19 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
             kind,
             Some(PrimitiveKind::Cube | PrimitiveKind::Plane | PrimitiveKind::Sphere)
         );
+        if primitive
+            && let Some(handle) = world.get::<MeshMaterial3d<StandardMaterial>>(entity.entity)
+            && let Some(material) = world
+                .get_resource::<Assets<StandardMaterial>>()
+                .and_then(|materials| materials.get(&handle.0))
+        {
+            entity
+                .components
+                .retain(|component| !component.represents::<PrimitiveMaterial>());
+            entity
+                .components
+                .push(Box::new(PrimitiveMaterial::from_material(material)));
+        }
         entity.components.retain(|component| {
             !(kind.is_some() && !primitive && component.represents::<PrimitiveKind>()
                 || top && component.represents::<ChildOf>()
@@ -194,6 +207,7 @@ pub fn save_scene(world: &mut World, path: &Path) -> Result<(), String> {
 
     let modified = modified_time(path);
     let mut state = world.resource_mut::<ViewerState>();
+    state.remember_scene(path);
     state.scene_path = Some(path.to_path_buf());
     state.unsaved_edits = false;
     state.disk_conflict = false;
@@ -454,6 +468,7 @@ pub fn finish_scene_load(world: &mut World) {
         .take()
         .unwrap();
     let name = scene_name(&path);
+    let camera = world.resource::<ViewerState>().camera.clone();
     new_scene(world, &name);
     let mut commands = SystemState::<SceneCommands>::new(world);
     {
@@ -473,7 +488,9 @@ pub fn finish_scene_load(world: &mut World) {
         state.load_status = "loading";
         state.root = Some(root);
         state.scene_modified = modified;
+        state.remember_scene(&path);
         state.scene_path = Some(path.clone());
+        state.camera = camera;
         state.source_path = None;
         state.display_name = name;
         state.kind = ContentKind::Model3d;
@@ -512,6 +529,37 @@ fn scene_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_current_primitive_material_in_the_scene_document() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<DynamicWorld>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<ViewerState>()
+            .init_resource::<WorldPreview>()
+            .register_type::<PrimitiveKind>()
+            .register_type::<PrimitiveMaterial>()
+            .register_type::<MeshMaterial3d<StandardMaterial>>();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                metallic: 0.73,
+                emissive: LinearRgba::new(1.5, 0.0, 0.0, 1.0),
+                ..default()
+            });
+        app.world_mut()
+            .spawn((EditorEntity, PrimitiveKind::Cube, MeshMaterial3d(material)));
+        let path =
+            std::env::temp_dir().join(format!("vorbe-material-{}.scn.ron", std::process::id()));
+        save_scene(app.world_mut(), &path).unwrap();
+        let serialized = fs::read_to_string(&path).unwrap();
+        assert!(serialized.contains("vorbe::scene::PrimitiveMaterial"));
+        assert!(serialized.contains("metallic: 0.73"));
+        assert!(serialized.contains("red: 1.5"));
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn recognizes_only_bevy_scene_extensions() {

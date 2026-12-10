@@ -1,7 +1,8 @@
 use bevy::prelude::*;
 use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader, Read},
+    collections::BTreeMap,
+    fs,
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -17,10 +18,28 @@ use crate::scene::{BottomTab, ViewerState};
 const OUTPUT_LIMIT: usize = 128;
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct GameRunner {
-    executables: HashMap<PathBuf, PathBuf>,
+    executables: BTreeMap<PathBuf, PathBuf>,
+    config: Option<PathBuf>,
     session: Option<GameSession>,
+}
+
+impl Default for GameRunner {
+    fn default() -> Self {
+        let config =
+            crate::folder_colors::config_dir().map(|dir| dir.join("vorbe/game-launch.json"));
+        let executables = config
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            executables,
+            config,
+            session: None,
+        }
+    }
 }
 
 struct GameSession {
@@ -43,15 +62,39 @@ impl GameRunner {
         self.executables.get(project).map(PathBuf::as_path)
     }
 
-    pub fn choose(&mut self, project: &Path, executable: PathBuf) {
-        self.executables.insert(project.to_path_buf(), executable);
+    pub fn choose(&mut self, project: &Path, executable: PathBuf) -> io::Result<()> {
+        self.executables
+            .insert(project.to_path_buf(), executable.clone());
+        let Some(config) = &self.config else {
+            return Ok(());
+        };
+        if let Some(parent) = config.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(config.with_extension("lock"))?;
+        lock.lock()?;
+        let mut executables: BTreeMap<PathBuf, PathBuf> = match fs::read(config) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => return Err(error),
+        };
+        executables.insert(project.to_path_buf(), executable);
+        let temporary = config.with_extension("tmp");
+        fs::write(&temporary, serde_json::to_vec_pretty(&executables)?)?;
+        fs::rename(temporary, config)?;
+        self.executables = executables;
+        Ok(())
     }
 
     pub fn running(&self) -> bool {
         self.session.is_some()
     }
 
-    pub fn start(&mut self, project: &Path) -> Result<String, String> {
+    pub fn start(&mut self, project: &Path, scene: Option<&Path>) -> Result<String, String> {
         if self.running() {
             return Err("The game is already running".into());
         }
@@ -70,9 +113,15 @@ impl GameRunner {
         {
             return Err("Choose the game's executable".into());
         }
-        let mut child = Command::new(&executable)
+        let mut command = Command::new(&executable);
+        command
             .current_dir(project)
             .env("NO_COLOR", "1")
+            .env_remove("VORBE_SCENE_PATH");
+        if let Some(scene) = scene {
+            command.env("VORBE_SCENE_PATH", scene);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

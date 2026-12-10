@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -31,6 +32,8 @@ pub struct ContentBrowser {
     create_type: Option<&'static str>,
     notice: Option<(String, bool)>,
     thumbnails: Option<Thumbnails>,
+    next_refresh: Option<Instant>,
+    directory_stamp: Option<SystemTime>,
 }
 
 impl ContentBrowser {
@@ -50,6 +53,46 @@ impl ContentBrowser {
             self.notice = None;
             self.selected = None;
             self.filter.clear();
+            self.next_refresh = None;
+        }
+        let now = Instant::now();
+        if self.next_refresh.is_none_or(|next| now >= next) {
+            let stamp = fs::metadata(&state.project_dir)
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            if stamp != self.directory_stamp {
+                self.directory_stamp = stamp;
+                state.refresh_project_assets();
+            }
+            self.next_refresh = Some(now + Duration::from_millis(750));
+        }
+        let dropped = ui.input(|input| {
+            if input
+                .pointer
+                .latest_pos()
+                .is_some_and(|position| ui.max_rect().contains(position))
+            {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            }
+        });
+        if !dropped.is_empty() {
+            let report = crate::project::import_items(&dropped, &state.project_dir);
+            self.notice = Some((
+                format!(
+                    "Imported {} items. {}",
+                    report.imported,
+                    report.errors.join(", ")
+                ),
+                !report.errors.is_empty(),
+            ));
+            state.refresh_project_assets();
         }
 
         if self.layout == Layout::Grid || self.thumbnails.is_some() {
@@ -366,6 +409,17 @@ impl ContentBrowser {
                                             response.context_menu(|ui| {
                                                 if ui.button("Open").clicked() {
                                                     open = Some(entry.path.clone());
+                                                    ui.close();
+                                                }
+                                                if crate::documents::Documents::can_preview(
+                                                    &entry.path,
+                                                ) && ui.button("Preview text").clicked()
+                                                {
+                                                    if let Err(error) =
+                                                        documents.preview(&entry.path)
+                                                    {
+                                                        self.notice = Some((error, true));
+                                                    }
                                                     ui.close();
                                                 }
                                                 if ui.button("Open externally").clicked() {

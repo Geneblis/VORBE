@@ -77,11 +77,12 @@ pub struct EditorWorld<'w, 's> {
     clear_color: ResMut<'w, ClearColor>,
     ambient: ResMut<'w, GlobalAmbientLight>,
     keys: Res<'w, ButtonInput<KeyCode>>,
-    agent: Res<'w, AgentSession>,
+    agent: ResMut<'w, AgentSession>,
     documents: ResMut<'w, crate::documents::Documents>,
     game: ResMut<'w, crate::game_runner::GameRunner>,
     project: ResMut<'w, crate::project::ProjectSession>,
     preview: ResMut<'w, crate::preview::AnimationPreview>,
+    atlas: ResMut<'w, crate::preview::AtlasPreview>,
     view_settings: ResMut<'w, crate::preview::ViewSettings>,
     world_preview: ResMut<'w, WorldPreview>,
     app_exit: MessageWriter<'w, AppExit>,
@@ -101,6 +102,7 @@ pub struct EditorQueries<'w, 's> {
         (Entity, Option<&'static Name>, &'static mut DirectionalLight),
         Without<crate::preview::PreviewSun>,
     >,
+    primitives: Query<'w, 's, &'static PrimitiveKind>,
     material_handles: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
     model_parts: ModelParts<'w, 's>,
     hierarchy: SceneHierarchy<'w, 's>,
@@ -154,6 +156,7 @@ pub fn editor_ui(
     );
 
     draw_top_bar(&mut viewport_ui, &mut state, &mut world, &mut queries);
+    draw_scene_tabs(&mut viewport_ui, &mut state, &mut world);
     draw_status_bar(&mut viewport_ui, &state, &world);
     let content_bottom = viewport_ui.available_rect_before_wrap().bottom();
     let max_content_height = (ctx.viewport_rect().height() * 0.53).clamp(184.0, 440.0);
@@ -212,6 +215,9 @@ pub fn editor_ui(
         state.hierarchy_width =
             (pointer.x - screen.left() - DIVIDER_SIZE / 2.0).clamp(190.0, max_hierarchy_width);
     }
+    if let Err(error) = world.documents.show_preview(ctx) {
+        state.log(error);
+    }
     for error in world.documents.poll() {
         state.log(error);
     }
@@ -219,7 +225,11 @@ pub fn editor_ui(
         draw_game_settings(ctx, &mut state, &mut world);
     }
     if state.show_animation {
-        draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
+        if state.kind == ContentKind::Image2d {
+            draw_atlas_window(ctx, &mut world.atlas, &mut state.show_animation);
+        } else {
+            draw_animation_window(ctx, &mut world.preview, &mut state.show_animation);
+        }
     }
     state.egui_wants_keyboard = ctx.egui_wants_keyboard_input();
     draw_help_window(ctx, &mut state);
@@ -299,6 +309,7 @@ fn select_project(
                 clear_scene(state, &mut world.commands, &ids);
             }
             state.show_game_settings = false;
+            state.scene_tabs.clear();
             state.project_root = root.clone();
             state.project_dir = root.clone();
             state.refresh_project_assets();
@@ -707,6 +718,69 @@ fn draw_top_bar(
         });
 }
 
+fn draw_scene_tabs(viewport_ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
+    if state.scene_tabs.is_empty() {
+        return;
+    }
+    let mut requested = None;
+    let mut closed = None;
+    egui::Panel::top("scene_tabs")
+        .exact_size(28.0)
+        .frame(
+            Frame::new()
+                .fill(PANEL)
+                .inner_margin(egui::Margin::symmetric(8, 4)),
+        )
+        .show(viewport_ui, |ui| {
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for path in &state.scene_tabs {
+                        let active = state.scene_path.as_ref() == Some(path);
+                        let file = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy();
+                        let label = if active && state.unsaved_edits {
+                            format!("{file} *")
+                        } else {
+                            file.into_owned()
+                        };
+                        if ui
+                            .selectable_label(active, label)
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                            && !active
+                        {
+                            requested = Some(path.clone());
+                        }
+                        if !active
+                            && ui
+                                .small_button("×")
+                                .on_hover_text("Close inactive tab")
+                                .clicked()
+                        {
+                            closed = Some(path.clone());
+                        }
+                    }
+                });
+            });
+        });
+    if let Some(path) = closed {
+        state.scene_tabs.retain(|tab| tab != &path);
+    }
+    if let Some(path) = requested {
+        if state.unsaved_edits {
+            state.log("Save the current scene before switching tabs");
+        } else {
+            world.commands.queue(move |world: &mut World| {
+                if let Err(error) = scene_store::open_scene(world, &path) {
+                    world.resource_mut::<ViewerState>().log(error);
+                }
+            });
+        }
+    }
+}
+
 fn draw_game_controls(ui: &mut egui::Ui, state: &mut ViewerState, world: &mut EditorWorld) {
     let running = world.game.running();
     let label = if running {
@@ -787,7 +861,8 @@ fn start_game(
     state: &mut ViewerState,
     game: &mut crate::game_runner::GameRunner,
 ) -> bool {
-    match game.start(root) {
+    let scene = state.scene_path.as_deref().filter(|_| !state.unsaved_edits);
+    match game.start(root, scene) {
         Ok(message) => {
             state.log(message);
             true
@@ -839,7 +914,11 @@ fn draw_game_settings(ctx: &egui::Context, state: &mut ViewerState, world: &mut 
             });
         });
     if apply || play {
-        world.game.choose(root, state.game_path_input.trim().into());
+        if let Err(error) = world.game.choose(root, state.game_path_input.trim().into()) {
+            state.log(format!(
+                "Cannot save the game executable preference: {error}"
+            ));
+        }
         if apply || start_game(root, state, &mut world.game) {
             open = false;
         }
@@ -881,10 +960,11 @@ fn agent_appearance(connection: Connection) -> (&'static str, Color32) {
 
 fn draw_agent_panel(
     ui: &mut egui::Ui,
-    session: &AgentSession,
+    session: &mut AgentSession,
     source_path: Option<&std::path::Path>,
 ) {
     egui::ScrollArea::vertical().id_salt("agent_connection").show(ui, |ui| {
+        ui.checkbox(&mut session.read_only, "Read-only MCP");
         ui.horizontal(|ui| {
             ui.heading("Agent connection");
             let now = ui.input(|input| input.time);
@@ -1112,13 +1192,18 @@ fn draw_bottom_panel(
                         });
                 }
                 BottomTab::Agents => {
-                    draw_agent_panel(ui, &world.agent, state.source_path.as_deref())
+                    draw_agent_panel(ui, &mut world.agent, state.source_path.as_deref())
                 }
                 BottomTab::Console => {
                     ui.horizontal(|ui| {
                         if ui.small_button("Clear").clicked() {
                             state.console_logs.clear();
                         }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.console_filter)
+                                .hint_text("Filter messages…")
+                                .desired_width(175.0),
+                        );
                         ui.label(
                             egui::RichText::new(format!("{} entries", state.console_logs.len()))
                                 .color(MUTED)
@@ -1151,7 +1236,10 @@ fn draw_bottom_panel(
                         .id_salt("console_scroll")
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
-                            for line in &state.console_logs {
+                            let filter = state.console_filter.trim().to_lowercase();
+                            for line in state.console_logs.iter().filter(|line| {
+                                filter.is_empty() || line.to_lowercase().contains(&filter)
+                            }) {
                                 let color = if line.starts_with("[Game stderr]")
                                     || line.starts_with("[Editor ERROR]")
                                 {
@@ -1716,7 +1804,33 @@ fn draw_components_tab(
                     egui::Slider::new(&mut material.perceptual_roughness, 0.0..=1.0)
                         .text("Roughness"),
                 );
-                ui.label("Session override · shared material");
+                ui.label("Emission (linear RGB)");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut material.emissive.red)
+                            .range(0.0..=1000.0)
+                            .speed(0.05)
+                            .prefix("R "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut material.emissive.green)
+                            .range(0.0..=1000.0)
+                            .speed(0.05)
+                            .prefix("G "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut material.emissive.blue)
+                            .range(0.0..=1000.0)
+                            .speed(0.05)
+                            .prefix("B "),
+                    );
+                });
+                let label = if queries.primitives.contains(entity) {
+                    "Saved with the Bevy scene"
+                } else {
+                    "Session override · shared material"
+                };
+                ui.label(egui::RichText::new(label).color(MUTED));
             });
     }
     if let Ok(mut transform) = queries.transforms.get_mut(entity) {
@@ -2573,6 +2687,46 @@ fn paint_2d_grid(painter: &egui::Painter, rect: Rect) {
     }
 }
 
+fn draw_atlas_window(
+    ctx: &egui::Context,
+    preview: &mut crate::preview::AtlasPreview,
+    open: &mut bool,
+) {
+    egui::Window::new("Spritesheet preview")
+        .open(open)
+        .default_pos([340.0, 115.0])
+        .show(ctx, |ui| {
+            ui.checkbox(&mut preview.enabled, "Preview a cell");
+            ui.add_enabled_ui(preview.enabled, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut preview.columns)
+                            .range(1..=64)
+                            .prefix("Columns "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut preview.rows)
+                            .range(1..=64)
+                            .prefix("Rows "),
+                    );
+                });
+                let end = preview.columns * preview.rows - 1;
+                ui.add(egui::Slider::new(&mut preview.frame, 0..=end).text("Cell index"));
+                ui.add(egui::Slider::new(&mut preview.fps, 1.0..=60.0).text("FPS"));
+                ui.horizontal(|ui| {
+                    let label = if preview.playing { "Pause" } else { "Play" };
+                    if ui.button(label).clicked() {
+                        if !preview.playing && preview.frame == end {
+                            preview.frame = 0;
+                        }
+                        preview.playing = !preview.playing;
+                    }
+                    ui.checkbox(&mut preview.looping, "Loop");
+                });
+            });
+        });
+}
+
 fn draw_animation_window(
     ctx: &egui::Context,
     preview: &mut crate::preview::AnimationPreview,
@@ -2705,7 +2859,24 @@ fn draw_hierarchy_node(
         Vec2::new(18.0, row.height()),
     );
     let label_rect = Rect::from_min_max(row.min + Vec2::new(indent + 18.0, 0.0), row_body.max);
-    let response = ui.interact(label_rect, id.with("select"), Sense::click());
+    let response = ui.interact(label_rect, id.with("select"), Sense::click_and_drag());
+    if state.root != Some(entity) {
+        response.dnd_set_drag_payload(entity);
+    }
+    let drop_hovered = response
+        .dnd_hover_payload::<Entity>()
+        .is_some_and(|child| *child != entity);
+    if let Some(child) = response.dnd_release_payload::<Entity>()
+        && *child != entity
+    {
+        let child = *child;
+        world.commands.queue(move |world: &mut World| {
+            if let Err(error) = crate::history::reparent(world, child, Some(entity)) {
+                world.resource_mut::<ViewerState>().log(error);
+            }
+        });
+        context.data_mut(|data| data.insert_temp(id, true));
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label)
     });
@@ -2742,6 +2913,9 @@ fn draw_hierarchy_node(
     }
 
     let painter = ui.painter_at(row);
+    if drop_hovered {
+        painter.rect_stroke(row, 4.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
+    }
     if selected || response.hovered() {
         let background = if selected {
             Color32::from_rgb(43, 52, 88)

@@ -1,4 +1,6 @@
 mod bridge;
+#[cfg(feature = "mcp-http")]
+mod bridge_http;
 mod camera;
 mod content_browser;
 mod documents;
@@ -49,6 +51,25 @@ fn default_ambient_light() -> GlobalAmbientLight {
 fn main() {
     let input = bridge::start();
     let mut app = App::new();
+    #[cfg(feature = "mcp-http")]
+    match bridge_http::start() {
+        Ok(Some(http)) => {
+            app.insert_resource(http);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("VORBE MCP HTTP: {error}");
+            return;
+        }
+    }
+
+    #[cfg(feature = "mcp-http")]
+    app.add_systems(Update, bridge_http::process);
+    #[cfg(not(feature = "mcp-http"))]
+    if std::env::args().any(|arg| arg == "--mcp-http") {
+        eprintln!("Build VORBE with --features mcp-http to enable MCP HTTP");
+        return;
+    }
     app.insert_resource(bridge::AgentSession::new(input.is_some()));
     if let Some(input) = input {
         app.insert_resource(input);
@@ -67,7 +88,9 @@ fn main() {
         .init_resource::<game_runner::GameRunner>()
         .init_resource::<preview::ViewSettings>()
         .init_resource::<preview::AnimationPreview>()
+        .init_resource::<preview::AtlasPreview>()
         .register_type::<scene::PrimitiveKind>()
+        .register_type::<scene::PrimitiveMaterial>()
         .register_type::<GlobalAmbientLight>()
         .add_plugins(
             DefaultPlugins
@@ -123,6 +146,7 @@ fn main() {
                 preview::update_view_settings,
                 world_tools::tick_gravity,
                 preview::update_animations,
+                preview::update_atlas,
                 preview::update_idle_mode,
                 scene::restore_primitive_visuals,
                 scene_store::detect_scene_conflict,

@@ -31,6 +31,7 @@ pub struct AgentSession {
     pub client_name: String,
     pub client_version: String,
     pub last_tool: Option<(String, bool)>,
+    pub read_only: bool,
 }
 
 impl AgentSession {
@@ -61,6 +62,7 @@ impl AgentSession {
     fn disconnect(&mut self) {
         *self = Self {
             connection: Connection::Disconnected,
+            read_only: self.read_only,
             ..default()
         };
     }
@@ -154,7 +156,7 @@ pub fn process(world: &mut World) {
             "ping" => json!({}),
             "tools/list" => tools(),
             "tools/call" => {
-                let result = call(world, &request["params"]);
+                let result = call_from_agent(world, &request["params"]);
                 let session = &mut *world.resource_mut::<AgentSession>();
                 if session.connection == Connection::Connected {
                     let name = client_label(&request["params"]["name"]);
@@ -182,7 +184,7 @@ pub fn process(world: &mut World) {
     }
 }
 
-fn tools() -> Value {
+pub(crate) fn tools() -> Value {
     let id = json!({"type":"string"});
     let xyz = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
     let toggle = json!({"type":"boolean"});
@@ -195,6 +197,10 @@ fn tools() -> Value {
         schema("set_transform", "Update local position, XYZ Euler degrees or scale.", json!({
             "entity":id,"translation":xyz,"rotation_degrees":xyz,"scale":{"anyOf":[number,xyz]}
         }), &["entity"]),
+        schema("ecs_type_format_guide", "Inspect a registered reflected type by its full Bevy type path.", json!({"type_path":{"type":"string"}}), &["type_path"]),
+        schema("reparent_entity", "Move an editable entity to a new parent and preserve its world pose.", json!({"entity":id,"parent":{"type":["string","null"]}}), &["entity","parent"]),
+        schema("inspect_animation", "List preview animation clips and playback position.", json!({}), &[]),
+        schema("preview_animation", "Control playback of the editor animation preview.", json!({"action":{"enum":["play","pause","seek"]},"seconds":{"type":"number"}}), &["action"]),
         schema("select_entity", "Select an entity in the viewport.", json!({"entity":id}), &["entity"]),
         schema("set_visibility", "Update local visibility.", json!({"entity":id,"visible":toggle}), &["entity","visible"]),
         schema("set_sun", "Update preview sunlight.", json!({
@@ -546,11 +552,89 @@ fn scene_file(world: &mut World, args: &Value) -> Result<Value, String> {
     Ok(json!({"updated":true,"scene_status":world.resource::<ViewerState>().load_status}))
 }
 
+pub(crate) fn call_from_agent(world: &mut World, params: &Value) -> Result<Value, String> {
+    if world.resource::<AgentSession>().read_only
+        && !matches!(
+            params["name"].as_str(),
+            Some("inspect_scene" | "inspect_animation" | "ecs_type_format_guide")
+        )
+    {
+        return Err("The editor has enabled read-only MCP access".into());
+    }
+    call(world, params)
+}
+
+fn type_guide(world: &World, args: &Value) -> Result<Value, String> {
+    use bevy::reflect::{TypeInfo, serde::TypedReflectSerializer, std_traits::ReflectDefault};
+    let type_path = args["type_path"]
+        .as_str()
+        .ok_or("Use a full Bevy type path")?;
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let registration = registry
+        .get_with_type_path(type_path)
+        .ok_or("Type is not registered in this editor")?;
+    let fields: Vec<_> = match registration.type_info() {
+        TypeInfo::Struct(info) => info
+            .iter()
+            .map(|field| json!({"name":field.name(),"type":field.type_path()}))
+            .collect(),
+        TypeInfo::TupleStruct(info) => info
+            .iter()
+            .map(|field| json!({"index":field.index(),"type":field.type_path()}))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let example = registration.data::<ReflectDefault>().and_then(|value| {
+        serde_json::to_value(TypedReflectSerializer::new(
+            value.default().as_ref(),
+            &registry,
+        ))
+        .ok()
+    });
+    Ok(json!({
+        "type_path":type_path,
+        "fields":fields,
+        "example":example,
+        "registered_component":registration.data::<bevy::ecs::reflect::ReflectComponent>().is_some(),
+    }))
+}
+
 pub fn call(world: &mut World, params: &Value) -> Result<Value, String> {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
     match name {
         "inspect_scene" => return inspect(world, args),
+        "ecs_type_format_guide" => return type_guide(world, args),
+        "reparent_entity" => {
+            let entity = entity_arg(world, &args["entity"])?;
+            let parent = args.get("parent").ok_or("Provide a parent ID or null")?;
+            let parent = if parent.is_null() {
+                None
+            } else {
+                Some(entity_arg(world, parent)?)
+            };
+            crate::history::reparent(world, entity, parent)?;
+        }
+        "inspect_animation" => {
+            let preview = world.resource::<crate::preview::AnimationPreview>();
+            return Ok(
+                json!({"clips":preview.clips,"selected":preview.selected,"seconds":preview.position,"playing":preview.playing,"targets":preview.targets}),
+            );
+        }
+        "preview_animation" => {
+            let mut preview = world.resource_mut::<crate::preview::AnimationPreview>();
+            let duration = preview
+                .clips
+                .get(preview.selected)
+                .ok_or("No loaded animation clip")?
+                .1;
+            match args["action"].as_str() {
+                Some("play") => preview.playing = true,
+                Some("pause") => preview.playing = false,
+                Some("seek") => preview.seek = Some(number(args, "seconds", 0.0, duration)?),
+                _ => return Err("Use play, pause or seek".into()),
+            }
+        }
         "inspect_world" => {
             let max_size = optional_number(args, "max_size", 1.0, 50_000.0)?;
             let fit = boolean(args, "fit")?.unwrap_or(false);
@@ -628,6 +712,21 @@ mod tests {
         world.insert_resource(ViewerState::default());
         world.insert_resource(ViewSettings::default());
         world
+    }
+
+    #[test]
+    fn agent_read_only_mode_blocks_mutations_without_disabling_inspection() {
+        let mut world = scene();
+        world.insert_resource(AgentSession {
+            read_only: true,
+            ..default()
+        });
+        let change = json!({"name":"set_transform","arguments":{}});
+        let error = call_from_agent(&mut world, &change).unwrap_err();
+        assert!(error.contains("read-only"));
+        assert!(
+            call_from_agent(&mut world, &json!({"name":"inspect_scene","arguments":{}})).is_ok()
+        );
     }
 
     #[test]

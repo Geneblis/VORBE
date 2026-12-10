@@ -16,6 +16,7 @@ const MAX_STEPS: usize = 100;
 
 enum Change {
     Transforms(Vec<(Entity, Transform)>),
+    Parent(Entity, Option<Entity>, Transform),
     Despawn(Entity),
     Visibility(Entity, Visibility),
     Material(Handle<StandardMaterial>, MaterialValues),
@@ -33,6 +34,7 @@ struct MaterialValues {
     color: Color,
     metallic: f32,
     roughness: f32,
+    emissive: LinearRgba,
 }
 
 impl From<&StandardMaterial> for MaterialValues {
@@ -41,6 +43,7 @@ impl From<&StandardMaterial> for MaterialValues {
             color: material.base_color,
             metallic: material.metallic,
             roughness: material.perceptual_roughness,
+            emissive: material.emissive,
         }
     }
 }
@@ -93,6 +96,9 @@ impl History {
                     && previous != value
                 {
                     self.push(Change::Material(handle.0.clone(), previous));
+                    if world.get::<crate::scene::PrimitiveKind>(entity).is_some() {
+                        world.resource_mut::<ViewerState>().unsaved_edits = true;
+                    }
                 }
             }
         }
@@ -139,6 +145,12 @@ impl History {
             match change {
                 Change::Transforms(list) => list.iter_mut().for_each(|(entity, _)| id(entity)),
                 Change::Visibility(entity, _) | Change::Despawn(entity) => id(entity),
+                Change::Parent(entity, parent, _) => {
+                    id(entity);
+                    if let Some(parent) = parent {
+                        id(parent);
+                    }
+                }
                 Change::Material(_, _) => {}
                 Change::Restore { parent, .. } => {
                     if let Some(parent) = parent {
@@ -228,6 +240,86 @@ fn step(world: &mut World, undo: bool) {
     world.resource_mut::<ViewerState>().log(message);
 }
 
+pub fn reparent(world: &mut World, entity: Entity, parent: Option<Entity>) -> Result<(), String> {
+    if world.resource::<WorldPreview>().testing() {
+        return Err("Restore or keep the gravity test before moving an entity".into());
+    }
+    let root = world.resource::<ViewerState>().root;
+    let document_root = root.filter(|root| world.get::<DynamicWorldRoot>(*root).is_some());
+    let parent = parent.or(document_root);
+    let (entities, _) = scene_store::scene_entity_ids(world);
+    if root == Some(entity) || !entities.contains(&entity) {
+        return Err("Only editable scene entities can be moved".into());
+    }
+    if let Some(parent) = parent
+        && parent != document_root.unwrap_or(Entity::PLACEHOLDER)
+        && (!entities.contains(&parent) || world.get::<WorldAssetRoot>(parent).is_some())
+    {
+        return Err("Choose an editable parent outside imported models".into());
+    }
+    let mut ancestor = parent;
+    while let Some(current) = ancestor {
+        if current == entity {
+            return Err("An entity cannot become its own ancestor".into());
+        }
+        ancestor = world.get::<ChildOf>(current).map(ChildOf::parent);
+    }
+    let previous = parent_state(world, entity).ok_or("Entity has no Transform")?;
+    if previous.0 == parent {
+        return Ok(());
+    }
+    let global = world
+        .get::<GlobalTransform>(entity)
+        .ok_or("Entity has no world transform")?;
+    let parent_global = match parent {
+        Some(parent) => *world
+            .get::<GlobalTransform>(parent)
+            .ok_or("Parent has no world transform")?,
+        None => GlobalTransform::IDENTITY,
+    };
+    if !parent_global.affine().matrix3.determinant().is_finite()
+        || parent_global.affine().matrix3.determinant().abs() < f32::EPSILON
+    {
+        return Err("Parent has a non-invertible transform".into());
+    }
+    let next = global.reparented_to(&parent_global);
+    let reconstructed = parent_global.mul_transform(next).affine();
+    let original = global.affine();
+    if !reconstructed.abs_diff_eq(original, 0.001) {
+        return Err("The new parent would shear this entity".into());
+    }
+    world.resource_scope(|world, mut history: Mut<History>| {
+        history.scan(world, true);
+        set_parent(world, entity, parent, next);
+        history.push(Change::Parent(entity, previous.0, previous.1));
+        history.scan(world, false);
+    });
+    let mut state = world.resource_mut::<ViewerState>();
+    state.unsaved_edits = true;
+    state.log("Changed entity parent");
+    Ok(())
+}
+
+fn parent_state(world: &World, entity: Entity) -> Option<(Option<Entity>, Transform)> {
+    Some((
+        world.get::<ChildOf>(entity).map(ChildOf::parent),
+        *world.get::<Transform>(entity)?,
+    ))
+}
+
+fn set_parent(world: &mut World, entity: Entity, parent: Option<Entity>, transform: Transform) {
+    let mut entity = world.entity_mut(entity);
+    entity.insert(transform);
+    match parent {
+        Some(parent) => {
+            entity.insert(ChildOf(parent));
+        }
+        None => {
+            entity.remove::<ChildOf>();
+        }
+    }
+}
+
 pub fn record_delete(world: &mut World, entity: Entity) {
     if world.get_entity(entity).is_err() {
         return;
@@ -279,6 +371,7 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
             material.base_color = value.color;
             material.metallic = value.metallic;
             material.perceptual_roughness = value.roughness;
+            material.emissive = value.emissive;
             Some(Change::Material(handle, inverse))
         }
         Change::Transforms(list) => {
@@ -290,6 +383,12 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
                 }
             }
             (!inverse.is_empty()).then_some(Change::Transforms(inverse))
+        }
+        Change::Parent(entity, parent, transform) => {
+            let previous = parent_state(world, entity)?;
+            let parent = parent.filter(|&parent| world.get_entity(parent).is_ok());
+            set_parent(world, entity, parent, transform);
+            Some(Change::Parent(entity, previous.0, previous.1))
         }
         Change::Despawn(entity) => {
             world.get_entity(entity).ok()?;
@@ -346,5 +445,57 @@ fn apply(world: &mut World, history: &mut History, change: Change) -> Option<Cha
             }
             Some(Change::Despawn(new_root))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reparent_preserves_world_pose_and_undoes_without_a_second_transform_step() {
+        let mut world = World::new();
+        world.init_resource::<ViewerState>();
+        world.init_resource::<History>();
+        world.init_resource::<WorldPreview>();
+
+        let first = world
+            .spawn((
+                EditorEntity,
+                Transform::from_xyz(1.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::X),
+            ))
+            .id();
+        let second = world
+            .spawn((
+                EditorEntity,
+                Transform::from_xyz(5.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::X * 5.0),
+            ))
+            .id();
+        let child = world
+            .spawn((
+                EditorEntity,
+                ChildOf(first),
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::X * 3.0),
+            ))
+            .id();
+
+        assert!(reparent(&mut world, first, Some(child)).is_err());
+        reparent(&mut world, child, Some(second)).unwrap();
+        assert_eq!(parent_state(&world, child).unwrap().0, Some(second));
+        assert_eq!(
+            world.get::<Transform>(child).unwrap().translation,
+            Vec3::NEG_X * 2.0
+        );
+        undo(&mut world);
+        assert_eq!(parent_state(&world, child).unwrap().0, Some(first));
+        assert_eq!(
+            world.get::<Transform>(child).unwrap().translation,
+            Vec3::X * 2.0
+        );
+        redo(&mut world);
+        assert_eq!(parent_state(&world, child).unwrap().0, Some(second));
     }
 }

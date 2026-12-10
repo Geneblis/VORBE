@@ -120,6 +120,33 @@ pub enum PrimitiveKind {
     Empty,
 }
 
+#[derive(Clone, Component, Reflect)]
+#[reflect(Component)]
+pub struct PrimitiveMaterial {
+    color: Color,
+    metallic: f32,
+    roughness: f32,
+    emissive: LinearRgba,
+}
+
+impl PrimitiveMaterial {
+    pub fn from_material(material: &StandardMaterial) -> Self {
+        Self {
+            color: material.base_color,
+            metallic: material.metallic,
+            roughness: material.perceptual_roughness,
+            emissive: material.emissive,
+        }
+    }
+
+    fn apply(&self, material: &mut StandardMaterial) {
+        material.base_color = self.color;
+        material.metallic = self.metallic;
+        material.perceptual_roughness = self.roughness;
+        material.emissive = self.emissive;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AssetEntry {
     pub name: String,
@@ -131,6 +158,7 @@ pub struct AssetEntry {
 pub struct ViewerState {
     pub source_path: Option<PathBuf>,
     pub scene_path: Option<PathBuf>,
+    pub scene_tabs: Vec<PathBuf>,
     pub display_name: String,
     pub kind: ContentKind,
     pub root: Option<Entity>,
@@ -178,6 +206,7 @@ pub struct ViewerState {
     pub scanned_assets: Vec<AssetEntry>,
     pub console_logs: Vec<String>,
     pub console_command: String,
+    pub console_filter: String,
     pub egui_wants_keyboard: bool,
     pub spawn_counter: u32,
 }
@@ -187,6 +216,7 @@ impl Default for ViewerState {
         let mut state = Self {
             source_path: None,
             scene_path: None,
+            scene_tabs: Vec::new(),
             display_name: String::new(),
             kind: ContentKind::Empty,
             root: None,
@@ -234,6 +264,7 @@ impl Default for ViewerState {
             scanned_assets: Vec::new(),
             console_logs: vec!["[VORBE] Choose or create a project to begin".into()],
             console_command: String::new(),
+            console_filter: String::new(),
             egui_wants_keyboard: false,
             spawn_counter: 0,
         };
@@ -265,6 +296,15 @@ impl ViewerState {
             self.additional_selection.remove(index);
         } else if let Some(active) = self.selected.replace(entity) {
             self.additional_selection.push(active);
+        }
+    }
+
+    pub fn remember_scene(&mut self, path: &Path) {
+        if !self.scene_tabs.iter().any(|tab| tab == path) {
+            if self.scene_tabs.len() == 16 {
+                self.scene_tabs.remove(0);
+            }
+            self.scene_tabs.push(path.to_path_buf());
         }
     }
 
@@ -597,17 +637,34 @@ fn primitive_visual(
     ))
 }
 
+type AddedPrimitives<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static PrimitiveKind,
+        Option<&'static Mesh3d>,
+        Option<&'static PrimitiveMaterial>,
+    ),
+    Added<PrimitiveKind>,
+>;
+
 pub fn restore_primitive_visuals(
     mut commands: Commands,
-    added: Query<(Entity, &PrimitiveKind, Option<&Mesh3d>), Added<PrimitiveKind>>,
+    added: AddedPrimitives,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (entity, kind, mesh) in &added {
+    for (entity, kind, mesh, appearance) in &added {
         if mesh.is_some_and(|mesh| meshes.contains(&mesh.0)) {
             continue;
         }
         if let Some(visual) = primitive_visual(*kind, &mut meshes, &mut materials) {
+            if let Some(appearance) = appearance
+                && let Some(mut material) = materials.get_mut(&visual.1.0)
+            {
+                appearance.apply(&mut material);
+            }
             commands.entity(entity).insert(visual);
         }
     }

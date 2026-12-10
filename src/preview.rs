@@ -265,6 +265,7 @@ pub fn update_animations(
 pub fn update_idle_mode(
     state: Res<ViewerState>,
     preview: Res<AnimationPreview>,
+    atlas: Res<AtlasPreview>,
     world_preview: Res<crate::world_tools::WorldPreview>,
     keys: Res<ButtonInput<KeyCode>>,
     mut settings: ResMut<bevy::winit::WinitSettings>,
@@ -272,6 +273,7 @@ pub fn update_idle_mode(
     use bevy::winit::UpdateMode;
     let active = state.playing
         || preview.playing
+        || (atlas.enabled && atlas.playing && state.kind == ContentKind::Image2d)
         || world_preview.active()
         || state.drag != crate::scene::ViewportDrag::None
         || keys.get_pressed().next().is_some();
@@ -281,4 +283,101 @@ pub fn update_idle_mode(
         UpdateMode::reactive(std::time::Duration::from_millis(100))
     };
     settings.unfocused_mode = UpdateMode::reactive_low_power(std::time::Duration::from_millis(250));
+}
+
+#[derive(Resource)]
+pub struct AtlasPreview {
+    pub enabled: bool,
+    pub columns: u32,
+    pub rows: u32,
+    pub frame: u32,
+    pub fps: f32,
+    pub playing: bool,
+    pub looping: bool,
+    root: Option<Entity>,
+    elapsed: f32,
+}
+
+impl Default for AtlasPreview {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            columns: 4,
+            rows: 1,
+            frame: 0,
+            fps: 12.0,
+            playing: false,
+            looping: true,
+            root: None,
+            elapsed: 0.0,
+        }
+    }
+}
+
+fn atlas_rect(size: UVec2, columns: u32, rows: u32, frame: u32) -> Rect {
+    let cell = size.as_vec2() / Vec2::new(columns as f32, rows as f32);
+    let start = Vec2::new((frame % columns) as f32, (frame / columns) as f32) * cell;
+    Rect::from_corners(start, start + cell)
+}
+
+pub fn update_atlas(
+    state: Res<ViewerState>,
+    mut preview: ResMut<AtlasPreview>,
+    time: Res<Time>,
+    images: Res<Assets<Image>>,
+    mut sprites: Query<&mut Sprite>,
+) {
+    let root = state.root.filter(|_| state.kind == ContentKind::Image2d);
+    if preview.root != root {
+        preview.root = root;
+        preview.frame = 0;
+        preview.elapsed = 0.0;
+        preview.playing = false;
+    }
+    let Some(root) = root else {
+        return;
+    };
+    let Ok(mut sprite) = sprites.get_mut(root) else {
+        return;
+    };
+    let Some(image) = images.get(&sprite.image) else {
+        return;
+    };
+    let size = image.size();
+    let columns = preview.columns.min(size.x).max(1);
+    let rows = preview.rows.min(size.y).max(1);
+    let total = columns * rows;
+    let mut frame = preview.frame.min(total - 1);
+    if preview.enabled && preview.playing {
+        let frames = preview.elapsed + time.delta_secs() * preview.fps;
+        preview.elapsed = frames.fract();
+        let next = frame.saturating_add(frames as u32);
+        frame = if preview.looping {
+            next % total
+        } else {
+            next.min(total - 1)
+        };
+        if !preview.looping && frame == total - 1 {
+            preview.playing = false;
+        }
+    }
+    preview.frame = frame;
+    let rect = preview
+        .enabled
+        .then(|| atlas_rect(size, columns, rows, frame));
+    if sprite.rect != rect {
+        sprite.rect = rect;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spritesheet_selects_cells_in_row_major_order() {
+        let actual = atlas_rect(UVec2::new(128, 64), 4, 2, 6);
+        assert_eq!(actual.min, Vec2::new(64.0, 32.0));
+        assert_eq!(actual.max, Vec2::new(96.0, 64.0));
+    }
 }
