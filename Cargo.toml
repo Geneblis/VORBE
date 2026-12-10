@@ -1,10 +1,17 @@
 [package]
 name = "vorbe"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A small Bevy scene viewer"
 
+[features]
+mcp-http = ["dep:axum", "dep:rmcp", "dep:tokio", "dep:tower-http"]
+
 [dependencies]
+axum = { optional = true, version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { optional = true, version = "3.13", default-features = false, features = ["transport-streamable-http-server"] }
+tokio = { optional = true, version = "1", features = ["net", "rt", "sync", "time"] }
+tower-http = { optional = true, version = "0.6", features = ["limit"] }
 bevy = { version = "0.20.1", default-features = false, features = ["std", "default_app", "bevy_winit", "x11", "multi_threaded", "3d_bevy_render", "2d_bevy_render", "scene", "serialize", "png", "jpeg"] }
 bevy_egui = { version = "0.43.1", default-features = false, features = ["manage_clipboard", "open_url", "default_fonts", "render", "bevy_ui"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

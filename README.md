@@ -1,6 +1,6 @@
 # VORBE
 
-Versão de desenvolvimento **0.2.0** para Bevy 0.20.1.
+Versão de desenvolvimento **0.3.0** para Bevy 0.20.1.
 
 ![VORBE, viewport Bevy em Rust com MCP](assets/previews/banner.png)
 
@@ -8,7 +8,7 @@ Versão de desenvolvimento **0.2.0** para Bevy 0.20.1.
 
 [![Rust](https://img.shields.io/badge/Rust-edi%C3%A7%C3%A3o%202024-dea584?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Bevy](https://img.shields.io/badge/Bevy-0.20.1-769bff?style=for-the-badge&logo=bevy)](https://bevy.org/)
-[![MCP](https://img.shields.io/badge/MCP-stdio-9d5bff?style=for-the-badge)](.docs/mcp.md)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%20local-9d5bff?style=for-the-badge)](.docs/mcp.md)
 [![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-75c9b7?style=for-the-badge)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/Geneblis/VORBE?style=flat-square&color=9270ff)](https://github.com/Geneblis/VORBE/stargazers)
@@ -18,7 +18,7 @@ Versão de desenvolvimento **0.2.0** para Bevy 0.20.1.
 
 [Visão geral](#visão-geral) · [Começar](#começar) · [Conexão MCP](#conexão-mcp) · [Prévias](#prévias) · [Tecnologias](#tecnologias) · [Atalhos](#atalhos) · [Contribuir](#contribuir)
 
-![VORBE em execução, com seleção múltipla, gizmo e controles em Resources](assets/previews/vorbe.jpg)
+![VORBE 0.3.0 em execução com abas de cena, hierarquia e inspeção de material](assets/previews/vorbe.jpg)
 
 ## Visão geral
 
@@ -46,7 +46,7 @@ Ao iniciar, escolha **Create project…** ou **Open project…**. A pasta `asset
    cd VORBE
    ```
 
-3. Compile e inicie o VORBE; na tela inicial, escolha ou crie a pasta do projeto.
+3. Compile e inicie o VORBE. Na tela inicial, escolha ou crie a pasta do projeto.
 
    ```sh
    cargo run --locked
@@ -65,11 +65,15 @@ cargo test --locked
 
 Abra uma cena diretamente com `cargo run --locked -- --project CAMINHO_DO_PROJETO --open CAMINHO_DA_CENA`. Ao editar a UI, confira no desktop a cena, a hierarquia e o Console. A atualização de versão mantém `Cargo.toml` e `Cargo.lock` sincronizados.
 
+Para verificar também o transporte MCP local por HTTP, execute `cargo clippy --locked --features mcp-http --all-targets -- -D warnings`.
+
 ### Dicas de uso
 
-- Arraste os divisores para redimensionar os painéis. O VORBE restaura as dimensões e a visibilidade dos painéis ao reabrir o projeto.
+- Arraste os divisores para redimensionar os painéis. O VORBE restaura as dimensões e a visibilidade dos painéis ao reabrir o projeto. Arraste uma entidade editável sobre outra na hierarquia para mudar o pai preservando a pose no mundo. Use Ctrl+Z para desfazer.
 - Use **Multi** ou **Ctrl+clique** na hierarquia para selecionar várias entidades. Os gizmos aplicam a transformação ao grupo. O inspetor edita a entidade ativa. **View → Snap gizmos** ativa passos de 0,5 unidade, 15 graus e 0,1 de escala.
 - Em **Animation preview**, arraste a linha do tempo para inspecionar a pose sem disparar eventos intermediários. É possível reproduzir em reverso e avançar ou recuar em passos de 1/30 s.
+- Após abrir ou salvar uma cena RON, use suas abas para alternar entre documentos na sessão. O VORBE pede que você salve suas edições antes de trocar pela aba. As primitivas gravam a cor, a emissão, a metalicidade e a rugosidade na cena.
+- Use **Preview text** no menu de contexto para ler scripts, shaders e outros arquivos UTF-8. Importe arquivos com **Import…** ou arrastando-os para o painel **Content**.
 - Escolha a pasta do projeto na tela inicial. Use **Import…** para copiar arquivos ou pastas para o diretório aberto no explorador. As setas do caminho navegam pelas pastas e o ícone de pasta com sinal de adição cria uma pasta.
 - Use o botão direito em uma pasta e abra **Folder color**. **Automatic** aplica a cor da categoria pelo nome. Pastas comuns ficam cinza. As escolhas manuais são locais por caminho de pasta.
 - Configure `VORBE_EDITOR` com o caminho do seu editor. A associação de arquivos do sistema é usada quando a variável está ausente.
@@ -81,23 +85,21 @@ Use **Add scene sun** em **Resources** ou **Scene Sun** no menu de criação par
 
 ### Testar o jogo Bevy
 
-Clique em **Play game** e informe o caminho absoluto ou relativo do executável já compilado do seu jogo Bevy. **Browse…** abre o seletor de arquivos quando disponível. O VORBE abre o jogo em um processo separado, com a pasta do projeto como diretório de trabalho. O menu de ajustes do Play permite trocar o executável durante a sessão. Ao fechar o jogo ou usar **Stop game**, o **Console** mostra o código de saída e reúne a saída padrão, os erros do jogo e os avisos e erros do editor. O ícone de filme continua dedicado à prévia local de animações.
+Clique em **Play game** e informe o caminho absoluto ou relativo do executável já compilado do seu jogo Bevy. **Browse…** abre o seletor de arquivos quando disponível. O VORBE abre o jogo em um processo separado, com a pasta do projeto como diretório de trabalho. O executável escolhido fica salvo nas preferências locais por projeto. O jogo pode ler `VORBE_SCENE_PATH` para abrir a cena salva selecionada no editor. Ao fechar o jogo ou usar **Stop game**, o **Console** mostra o código de saída e reúne a saída padrão, os erros do jogo e os avisos e erros do editor. Em imagens, o ícone de filme também abre **Spritesheet preview**, com colunas, linhas, índice da célula, FPS e loop.
 
 ## Conexão MCP
 
-No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O agente pode criar cenas, adicionar primitivas, mover, girar e escalar entidades, ajustar o sol e testar a gravidade. A conversa fica no aplicativo cliente.
+No modo MCP, o **cliente inicia o binário** com `--mcp` e usa a entrada e a saída padrão para enviar JSON-RPC. Cada processo atende a uma sessão. O agente pode criar cenas, adicionar primitivas, mover, girar e escalar entidades, ajustar o sol e testar a gravidade. A conversa fica no aplicativo cliente. A aba **Agents** pode ativar **Read-only MCP** para liberar inspeções e bloquear edições do agente.
 
 Abra **Agents**, ao lado de **Console**, para copiar a configuração, conferir o cliente e ver a última ferramenta executada. [Guia MCP e configuração](.docs/mcp.md)
 
-Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade pelo ID para obter seus detalhes. Por exemplo, envie `{"entity":"ID","scale":[1.5,2,1]}` para `set_transform`. Os demais campos da transformação mantêm seus valores. Use os comandos do **Console** para operações locais, digitando `help`.
+O transporte HTTP é opcional. A feature `mcp-http` habilita um servidor autenticado em `127.0.0.1`, vinculado ao projeto da inicialização. [Configurar MCP por HTTP](.docs/mcp.md#transporte-http-opcional)
 
-![Aba Agents ao lado do Console exibindo o cliente MCP conectado](assets/previews/materials.jpg)
+Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade pelo ID para obter seus detalhes. Por exemplo, envie `{"entity":"ID","scale":[1.5,2,1]}` para `set_transform`. Os demais campos da transformação mantêm seus valores. Use os comandos do **Console** para operações locais, digitando `help`.
 
 ## Prévias
 
-![Menu de criação de arquivos e cenas na biblioteca do VORBE](assets/previews/asset-menu.jpg)
-
-![Prévia de animação GLTF e controles de reprodução no VORBE](assets/previews/animation.jpg)
+![Controles da prévia de spritesheet no VORBE 0.3.0](assets/previews/animation.jpg)
 
 **Iluminação.** Em **Resources → Lighting**, edite as luzes da cena e ajuste separadamente o sol de estúdio. A prévia tem controles de direção, cor, intensidade, sombras e três presets.
 
@@ -112,6 +114,7 @@ Uma inspeção retorna uma página compacta de nomes e IDs. Consulte a entidade 
 | bevy_egui 0.43.1 | Interface nativa |
 | rfd 0.17 | Seleção de arquivos e pastas |
 | serde_json 1 | Protocolo MCP e preferências locais |
+| rmcp 3.13, Axum e Tokio | Transporte MCP HTTP opcional |
 | image | Miniaturas locais para imagens PNG e JPEG |
 
 A referência de operação é **8–16 GB de RAM**, com objetivo de reduzir o uso em cenas pequenas. A meta de armazenamento do repositório é **até 20 GB**. `target/`, o toolchain e os assets abertos são medidos separadamente. O tamanho do projeto aberto influencia a memória usada em execução. [Arquitetura](.docs/architecture.md)
