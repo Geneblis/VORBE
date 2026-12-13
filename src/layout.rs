@@ -14,6 +14,10 @@ struct Layout {
     hierarchy: bool,
     inspector: bool,
     content: bool,
+    #[serde(default)]
+    content_collapsed: bool,
+    #[serde(default)]
+    content_floating: bool,
     snap: bool,
 }
 
@@ -26,6 +30,8 @@ impl Layout {
             hierarchy: state.show_hierarchy,
             inspector: state.show_inspector,
             content: state.show_content,
+            content_collapsed: state.content_collapsed,
+            content_floating: state.content_floating,
             snap: state.snap,
         }
     }
@@ -37,6 +43,8 @@ impl Layout {
         state.show_hierarchy = self.hierarchy;
         state.show_inspector = self.inspector;
         state.show_content = self.content;
+        state.content_collapsed = self.content_collapsed;
+        state.content_floating = self.content_floating;
         state.snap = self.snap;
     }
 }

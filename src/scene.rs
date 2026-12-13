@@ -86,24 +86,24 @@ pub enum ViewportDrag {
 pub enum BottomTab {
     #[default]
     Project,
+    Animation,
     Assets,
     Console,
     Agents,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RightTopTab {
-    #[default]
-    SceneTree,
-    Import,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workspace {
+    ThreeD,
+    TwoD,
+    Render,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RightBottomTab {
+pub enum InspectorTab {
     #[default]
-    Components,
-    Resources,
-    Systems,
+    Entity,
+    Render,
 }
 
 #[derive(
@@ -161,6 +161,8 @@ pub struct ViewerState {
     pub scene_tabs: Vec<PathBuf>,
     pub display_name: String,
     pub kind: ContentKind,
+    pub workspace_override: Option<Workspace>,
+    pub frame_image: bool,
     pub root: Option<Entity>,
     pub selected: Option<Entity>,
     pub additional_selection: Vec<Entity>,
@@ -184,7 +186,9 @@ pub struct ViewerState {
     pub show_hierarchy: bool,
     pub show_inspector: bool,
     pub show_content: bool,
-    pub show_animation: bool,
+    pub content_collapsed: bool,
+    pub content_floating: bool,
+    pub show_settings: bool,
     pub show_game_settings: bool,
     pub game_path_input: String,
     pub sun_enabled: bool,
@@ -192,8 +196,7 @@ pub struct ViewerState {
     pub ambient_edited: bool,
     pub default_spawn_scale: f32,
     pub bottom_tab: BottomTab,
-    pub right_top_tab: RightTopTab,
-    pub right_bottom_tab: RightBottomTab,
+    pub inspector_tab: InspectorTab,
     pub scene_filter: String,
     pub project_dir: PathBuf,
     pub project_root: PathBuf,
@@ -219,6 +222,8 @@ impl Default for ViewerState {
             scene_tabs: Vec::new(),
             display_name: String::new(),
             kind: ContentKind::Empty,
+            workspace_override: None,
+            frame_image: false,
             root: None,
             selected: None,
             additional_selection: Vec::new(),
@@ -236,13 +241,15 @@ impl Default for ViewerState {
             show_axes: true,
             show_gizmos: true,
             show_help: false,
-            hierarchy_width: 248.0,
-            inspector_width: 293.0,
-            content_height: 282.0,
+            hierarchy_width: 268.0,
+            inspector_width: 304.0,
+            content_height: 248.0,
             show_hierarchy: true,
             show_inspector: true,
             show_content: true,
-            show_animation: false,
+            content_collapsed: false,
+            content_floating: false,
+            show_settings: false,
             show_game_settings: false,
             game_path_input: String::new(),
             sun_enabled: true,
@@ -250,8 +257,7 @@ impl Default for ViewerState {
             ambient_edited: false,
             default_spawn_scale: 1.0,
             bottom_tab: BottomTab::Project,
-            right_top_tab: RightTopTab::SceneTree,
-            right_bottom_tab: RightBottomTab::Components,
+            inspector_tab: InspectorTab::Entity,
             scene_filter: String::new(),
             project_dir: PathBuf::new(),
             project_root: PathBuf::new(),
@@ -274,6 +280,20 @@ impl Default for ViewerState {
 }
 
 impl ViewerState {
+    pub fn workspace(&self) -> Workspace {
+        self.workspace_override.unwrap_or(match self.kind {
+            ContentKind::Image2d => Workspace::TwoD,
+            _ => Workspace::ThreeD,
+        })
+    }
+
+    pub fn set_workspace(&mut self, workspace: Workspace) {
+        self.workspace_override = Some(workspace);
+        self.drag = ViewportDrag::None;
+        self.drag_origins.clear();
+        self.gizmo_axis = None;
+    }
+
     pub fn select(&mut self, entity: Option<Entity>) {
         self.selected = entity;
         self.additional_selection.clear();
@@ -500,6 +520,7 @@ pub fn report_scene_load_errors(
 }
 
 pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
+    state.workspace_override = None;
     let mut despawned = HashSet::new();
     if let Some(root) = state.root.take()
         && despawned.insert(root)
@@ -537,6 +558,7 @@ pub fn load_asset(
     asset_server: &AssetServer,
     editor_entities: &[Entity],
 ) {
+    state.workspace_override = None;
     let Some(kind) = classify_asset_path(&path) else {
         state.log("Unsupported format. Choose GLTF, GLB, PNG or JPG.");
         return;
@@ -601,6 +623,7 @@ pub fn load_asset(
                 ))
                 .id();
             state.kind = ContentKind::Image2d;
+            state.frame_image = true;
             state.root = Some(root);
             state.select(Some(root));
             state.log(format!("Loaded 2D image: {}", path.display()));
@@ -680,6 +703,7 @@ pub fn spawn_primitive(
     state.spawn_counter += 1;
     let idx = state.spawn_counter;
     if state.kind != ContentKind::Model3d {
+        state.workspace_override = None;
         state.kind = ContentKind::Model3d;
         if state.display_name.is_empty() {
             state.display_name = "Untitled scene".into();
@@ -796,7 +820,7 @@ pub fn update_editor_cameras(
     if state.playing && state.kind == ContentKind::Model3d {
         state.camera.tick_turntable(time.delta_secs());
     }
-    let is_2d = state.kind == ContentKind::Image2d;
+    let is_2d = state.workspace() == Workspace::TwoD;
     for (mut transform, mut camera) in &mut cameras_3d {
         camera.is_active = !is_2d;
         transform.translation = state.camera.eye_position();
@@ -821,7 +845,7 @@ pub fn viewport_keyboard_controls(
         return;
     }
     let dt = time.delta_secs();
-    if state.kind == ContentKind::Image2d {
+    if state.workspace() == Workspace::TwoD {
         let mut dir = Vec2::ZERO;
         if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
             dir.y += 1.0;
@@ -837,7 +861,7 @@ pub fn viewport_keyboard_controls(
         }
         state.camera.move_2d(dir, dt);
         if keys.just_pressed(KeyCode::KeyF) {
-            state.camera.reset_2d();
+            state.frame_image = true;
         }
         return;
     }
@@ -881,7 +905,7 @@ pub fn draw_viewport_gizmos(
     state: Res<ViewerState>,
     global_transforms: Query<&GlobalTransform>,
 ) {
-    if state.kind == ContentKind::Image2d {
+    if state.workspace() == Workspace::TwoD {
         return;
     }
     if state.show_grid {

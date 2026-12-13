@@ -92,6 +92,7 @@ pub fn new_scene(world: &mut World, name: &str) {
         .expect("Scene resources are registered");
     scene::clear_scene(&mut state, &mut writer, &ids);
     state.display_name = name.trim().to_owned();
+    state.workspace_override = None;
     state.kind = ContentKind::Model3d;
     state.log(format!("New Bevy scene: {}", name.trim()));
     commands.apply(world);
@@ -493,6 +494,7 @@ pub fn finish_scene_load(world: &mut World) {
         state.camera = camera;
         state.source_path = None;
         state.display_name = name;
+        state.workspace_override = None;
         state.kind = ContentKind::Model3d;
         state.select(Some(root));
         state.log(format!("Instantiating {}", path.display()));

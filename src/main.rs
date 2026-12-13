@@ -23,7 +23,7 @@ use bevy::{
     gizmos::{AppGizmoBuilder, config::GizmoConfig},
     log::LogPlugin,
     prelude::*,
-    render::render_resource::BlendState,
+    render::{render_resource::BlendState, view::Tonemapping},
     window::WindowResolution,
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
@@ -74,7 +74,7 @@ fn main() {
     if let Some(input) = input {
         app.insert_resource(input);
     }
-    app.insert_resource(ClearColor(Color::srgb(0.075, 0.082, 0.11)))
+    app.insert_resource(ClearColor(Color::srgb(0.102, 0.125, 0.169)))
         .insert_resource(default_ambient_light())
         .insert_resource(EguiGlobalSettings {
             auto_create_primary_context: false,
@@ -161,6 +161,7 @@ fn main() {
 fn setup_viewport(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
+        Tonemapping::AcesFitted,
         Transform::from_xyz(5.0, 4.0, 7.0).looking_at(Vec3::ZERO, Vec3::Y),
         EditorCamera3d,
     ));
