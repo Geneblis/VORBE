@@ -29,7 +29,9 @@ A gravação usa um arquivo temporário no mesmo diretório e substitui o destin
 
 O histórico agrupa um arraste em uma operação e acompanha transformações, visibilidade e ajustes de material. O editor captura a subárvore antes de excluir uma entidade e remapeia os identificadores quando a restaura. Edições de material compartilhado afetam as entidades que usam aquele material durante a sessão.
 
-## Estado da versão 0.3.0
+## Estado da versão 1.0.0
+
+A interface nativa reúne os workspaces 3D, 2D e Render, a hierarquia, o inspetor e o dock de arquivos, animações e MCP.
 
 A versão acrescenta abas de cenas RON durante a sessão, arraste da hierarquia com desfazer/refazer, gravação de material nas primitivas, prévia de spritesheets e arquivos de texto, filtro do Console e executável do Play salvo nas preferências locais. O transporte MCP HTTP é opcional e o controle somente leitura vale para os dois transportes.
 

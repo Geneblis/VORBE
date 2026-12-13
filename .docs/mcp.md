@@ -13,7 +13,7 @@ O cliente MCP inicia o VORBE em uma sessão gráfica. Use o caminho absoluto do 
 }
 ```
 
-O transporte stdio usa JSON-RPC por linha. Stdout é reservado ao protocolo e os logs do Bevy saem em stderr. O cliente inicia o processo, conclui a inicialização e mantém a conversa. Cada processo atende a uma conexão. A aba **Agents**, ao lado do Console, exibe o nome e a versão declarados pelo cliente, o resultado da última chamada e um botão para copiar a configuração.
+O transporte stdio usa JSON-RPC por linha. Stdout é reservado ao protocolo e os logs do Bevy saem em stderr. O cliente inicia o processo, conclui a inicialização e mantém a conversa. Cada processo atende a uma conexão. A aba **MCP & Agentes → Agentes**, exibe o nome e a versão declarados pelo cliente, o resultado da última chamada e um botão para copiar a configuração.
 
 | Ferramenta | Argumentos |
 | --- | --- |
@@ -56,7 +56,7 @@ O Console aceita `help`, `world`, `fit`, `drop`, `status`, `restore`, `keep`, `n
 
 ## Controle de acesso e ferramentas de inspeção
 
-Ative **Read-only MCP** em **Agents** para bloquear ferramentas que alteram a cena ou a prévia. `inspect_scene`, `inspect_animation` e `ecs_type_format_guide` continuam disponíveis. O guia de tipos consulta o registro refletido do próprio viewport.
+Ative **Read-only MCP** em **MCP & Agentes → Agentes** para bloquear ferramentas que alteram a cena ou a prévia. `inspect_scene`, `inspect_animation` e `ecs_type_format_guide` continuam disponíveis. O guia de tipos consulta o registro refletido do próprio viewport.
 
 `reparent_entity` recebe o ID de `entity` e um ID de `parent` ou `null` para a raiz. A operação preserva a pose no mundo e registra um passo de desfazer. `preview_animation` aceita `play`, `pause` e `seek`, com `seconds` para a busca. `inspect_animation` informa os clipes, a posição e se a reprodução está ativa.
 
