@@ -152,6 +152,6 @@ Para propor mudanças, abra uma issue ou um pull request. Num relato de erro, in
 
 ## Créditos e licença
 
-A interface segue o mockup em [analisar a imagem](analisar%20a%20imagem), que também fornece a cena e os sprites das capturas. A tipografia usa [Plus Jakarta Sans](assets/fonts/PLUS-JAKARTA-SANS-OFL.txt) e [JetBrains Mono](assets/fonts/JETBRAINS-MONO-OFL.txt). Os ícones combinam os desenhos do mockup e [Lucide](assets/fonts/LUCIDE-LICENSE.txt).
+As capturas mostram a cena Aurora e os sprites do protótipo da interface. A tipografia usa [Plus Jakarta Sans](assets/fonts/PLUS-JAKARTA-SANS-OFL.txt) e [JetBrains Mono](assets/fonts/JETBRAINS-MONO-OFL.txt). Os ícones combinam os desenhos do mockup e [Lucide](assets/fonts/LUCIDE-LICENSE.txt).
 
 O VORBE é distribuído sob a licença MIT. Badges do GitHub que consultam dados públicos dependem da visibilidade do repositório. [Licença](LICENSE) · [Contribuidores](https://github.com/Geneblis/VORBE/graphs/contributors)
