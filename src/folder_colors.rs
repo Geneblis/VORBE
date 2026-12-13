@@ -154,7 +154,7 @@ fn read_entries(path: &Path) -> io::Result<ColorEntries> {
     }
 }
 
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let env_path = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)

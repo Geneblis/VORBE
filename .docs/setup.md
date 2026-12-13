@@ -9,7 +9,7 @@ cargo run -- --open /caminho/cena.glb
 cargo build --release -j 2
 ```
 
-O executável fica em `target/release/vorbe`, com extensão `.exe` no Windows. A fonte Phosphor é incorporada. Distribua também a licença do VORBE e as licenças em `assets/fonts`.
+O executável fica em `target/release/vorbe`, com extensão `.exe` no Windows. As fontes e os ícones da interface são incorporados. Distribua também a licença do VORBE e as licenças em `assets/fonts`.
 
 ## Orçamento de memória e disco
 

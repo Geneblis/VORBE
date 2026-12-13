@@ -11,6 +11,8 @@ O aplicativo continua baseado em Bevy 0.20.1 e bevy_egui 0.43.1. A câmera rende
 | `src/preview.rs` | Sol da prévia, alcance da câmera e reprodução de animações GLTF |
 | `src/content_browser.rs` | Pasta atual, busca e visualizações virtualizadas em grade e lista |
 | `src/documents.rs` | Abertura de arquivos no editor externo e acompanhamento dos processos |
+| `src/game_runner.rs` | Lançamento do executável escolhido, coleta de saída e ciclo do processo |
+| `src/editor_logs.rs` | Avisos e erros do editor recebidos pelo Console |
 | `src/bridge.rs` | Servidor MCP stdio, inspeção e operações sobre entidades da cena |
 | `src/scene_store.rs` | Documento de cena versionado, com carga validada e gravação atômica |
 | `src/world_tools.rs` | Limites de meshes e prévia reversível de queda |
@@ -23,7 +25,7 @@ A árvore parte de entidades marcadas com EditorEntity e percorre Children. Chil
 
 ## Iluminação
 
-PreviewSun identifica exclusivamente o sol criado pelo editor. Os controles alteram essa entidade e preservam luzes direcionais importadas do GLTF. A iluminação ambiente continua independente. Outras luzes da cena podem contribuir simultaneamente.
+Em **Resources → Lighting**, o sol de estúdio usa a entidade PreviewSun. Luzes direcionais da cena continuam disponíveis em Resources e Components. Os ajustes de luz direcional e de GlobalAmbientLight acompanham o documento Bevy. O sol de estúdio e seus presets pertencem à prévia.
 
 ## Animação
 
@@ -43,6 +45,10 @@ A interface usa o toolkit egui existente. A estrutura de painéis e a iconografi
 
 O editor permite carregar caminhos externos selecionados pelo usuário, incluindo as dependências relativas de GLTF. AssetPlugin usa UnapprovedPathMode::Allow para viabilizar arquivos fora da pasta assets. Modelos locais podem referenciar outros arquivos locais. O aplicativo deve abrir projetos de origem conhecida. Os arquivos Rust do projeto são encaminhados ao editor externo.
 
+## Prévia do executável Bevy
+
+O usuário escolhe um executável local já construído. A configuração pertence ao projeto durante a sessão e o processo usa a raiz do projeto como diretório de trabalho. O VORBE executa o arquivo diretamente, captura stdout e stderr em leitores separados e mostra o resultado no Console ao encerrar o jogo. O Console combina essa saída com mensagens do editor e eventos WARN e ERROR do Bevy usado no viewport. A lista guarda as últimas 200 linhas.
+
 ## Atualização em repouso
 
 Sem animação, rotação de câmera, arrasto ou tecla pressionada, a janela usa atualização reativa com intervalo de 100 ms. Durante interação e reprodução, o modo é contínuo. Fora de foco, o intervalo é 250 ms. A janela responde a eventos de entrada e o MCP continua sendo processado.
@@ -50,6 +56,8 @@ Sem animação, rotação de câmera, arrasto ou tecla pressionada, a janela usa
 
 ## Cenas e prévias
 
-O documento de cena tem teto de 2 MiB e 2.048 primitivas. A pose do asset de origem e as primitivas são reconstruídas com os plugins normais do Bevy. O caminho do asset é relativo ao documento quando o arquivo está na mesma pasta ou em um descendente. Os arquivos de origem permanecem no lugar. A carga valida o documento antes de trocar a cena atual.
+A abertura de um projeto começa pela raiz escolhida. A importação copia para a pasta atual. A pasta convencional `assets/` é opcional. A abertura de uma cena no projeto procura referências relativas primeiro em `assets/`, depois na raiz e ao lado da cena. Uma cena aberta fora do projeto pode resolver arquivos ao seu lado. Referências absolutas e fontes Bevy explícitas preservam seu caminho. O Console e o MCP usam `scenes/` ao salvar cenas por nome e podem criar esse diretório sob demanda. A carga valida o documento antes de trocar a cena atual.
+
+O grid e os eixos do mundo respeitam a profundidade da cena. Alças e anéis do objeto selecionado usam um grupo de gizmos Bevy desenhado sobre a geometria, com o mesmo pivô e comprimento usados para a seleção pelo mouse.
 
 A queda usa deslocamento vertical calculado por tempo e a caixa do mesh em coordenadas de mundo. Essa ferramenta fornece uma prévia rápida de apoio em um plano. O limite de tamanho mede a maior dimensão ocupada pelos meshes e alimenta um aviso. A grade do explorador decodifica de forma assíncrona imagens de até 4.096 pixels por eixo e mantém até 64 miniaturas em memória.

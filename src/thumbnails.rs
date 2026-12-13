@@ -86,10 +86,9 @@ impl Thumbnails {
                 })
                 .min_by_key(|(_, item)| item.viewed)
                 .map(|(path, _)| path.clone());
-            if let Some(path) = oldest {
+            {
+                let path = oldest?;
                 self.cache.remove(&path);
-            } else {
-                return None;
             }
         }
         if self.send.try_send(path.to_path_buf()).is_ok() {

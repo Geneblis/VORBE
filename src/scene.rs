@@ -4,6 +4,7 @@ use std::{
 };
 
 use bevy::{
+    gizmos::config::GizmoConfigGroup,
     gltf::GltfAssetLabel,
     prelude::*,
     world_serialization::{DynamicWorldRoot, WorldAssetRoot},
@@ -13,6 +14,9 @@ use crate::camera::{CameraRig, EditorCamera2d, EditorCamera3d};
 
 #[derive(Component)]
 pub struct EditorEntity;
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct TransformGizmos;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ContentKind {
@@ -82,26 +86,24 @@ pub enum ViewportDrag {
 pub enum BottomTab {
     #[default]
     Project,
+    Animation,
     Assets,
-    Lighting,
-    World,
     Console,
     Agents,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RightTopTab {
-    #[default]
-    SceneTree,
-    Import,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workspace {
+    ThreeD,
+    TwoD,
+    Render,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RightBottomTab {
+pub enum InspectorTab {
     #[default]
-    Components,
-    Resources,
-    Systems,
+    Entity,
+    Render,
 }
 
 #[derive(
@@ -114,7 +116,35 @@ pub enum PrimitiveKind {
     Sphere,
     Plane,
     PointLight,
+    DirectionalLight,
     Empty,
+}
+
+#[derive(Clone, Component, Reflect)]
+#[reflect(Component)]
+pub struct PrimitiveMaterial {
+    color: Color,
+    metallic: f32,
+    roughness: f32,
+    emissive: LinearRgba,
+}
+
+impl PrimitiveMaterial {
+    pub fn from_material(material: &StandardMaterial) -> Self {
+        Self {
+            color: material.base_color,
+            metallic: material.metallic,
+            roughness: material.perceptual_roughness,
+            emissive: material.emissive,
+        }
+    }
+
+    fn apply(&self, material: &mut StandardMaterial) {
+        material.base_color = self.color;
+        material.metallic = self.metallic;
+        material.perceptual_roughness = self.roughness;
+        material.emissive = self.emissive;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,15 +158,22 @@ pub struct AssetEntry {
 pub struct ViewerState {
     pub source_path: Option<PathBuf>,
     pub scene_path: Option<PathBuf>,
+    pub scene_tabs: Vec<PathBuf>,
     pub display_name: String,
     pub kind: ContentKind,
+    pub workspace_override: Option<Workspace>,
+    pub frame_image: bool,
     pub root: Option<Entity>,
     pub selected: Option<Entity>,
+    pub additional_selection: Vec<Entity>,
+    pub selection_mode: bool,
+    pub drag_origins: Vec<(Entity, Transform)>,
+    pub drag_delta: Vec2,
+    pub snap: bool,
     pub status: String,
     pub camera: CameraRig,
     pub tool: EditorTool,
     pub drag: ViewportDrag,
-    /// Gizmo handle under the cursor, or the one being dragged. Highlighted and used as the axis lock.
     pub gizmo_axis: Option<AxisLock>,
     pub playing: bool,
     pub show_grid: bool,
@@ -149,23 +186,30 @@ pub struct ViewerState {
     pub show_hierarchy: bool,
     pub show_inspector: bool,
     pub show_content: bool,
-    pub show_animation: bool,
+    pub content_collapsed: bool,
+    pub content_floating: bool,
+    pub show_settings: bool,
+    pub show_game_settings: bool,
+    pub game_path_input: String,
     pub sun_enabled: bool,
     pub sun_illuminance: f32,
+    pub ambient_edited: bool,
     pub default_spawn_scale: f32,
     pub bottom_tab: BottomTab,
-    pub right_top_tab: RightTopTab,
-    pub right_bottom_tab: RightBottomTab,
+    pub inspector_tab: InspectorTab,
     pub scene_filter: String,
     pub project_dir: PathBuf,
-    /// The content browser never navigates above this folder.
     pub project_root: PathBuf,
+    pub pending_scene: Option<crate::scene_store::PendingScene>,
+    pub load_status: &'static str,
+    pub disk_conflict: bool,
+    pub unsaved_edits: bool,
     pub scene_modified: Option<std::time::SystemTime>,
-    /// Bumped whenever the scene is replaced, so the undo history starts over.
     pub history_epoch: u32,
     pub scanned_assets: Vec<AssetEntry>,
     pub console_logs: Vec<String>,
     pub console_command: String,
+    pub console_filter: String,
     pub egui_wants_keyboard: bool,
     pub spawn_counter: u32,
 }
@@ -175,10 +219,18 @@ impl Default for ViewerState {
         let mut state = Self {
             source_path: None,
             scene_path: None,
+            scene_tabs: Vec::new(),
             display_name: String::new(),
             kind: ContentKind::Empty,
+            workspace_override: None,
+            frame_image: false,
             root: None,
             selected: None,
+            additional_selection: Vec::new(),
+            selection_mode: false,
+            drag_origins: Vec::new(),
+            drag_delta: Vec2::ZERO,
+            snap: false,
             status: "Choose or create a project to begin".into(),
             camera: CameraRig::default(),
             tool: EditorTool::Select,
@@ -189,27 +241,36 @@ impl Default for ViewerState {
             show_axes: true,
             show_gizmos: true,
             show_help: false,
-            hierarchy_width: 248.0,
-            inspector_width: 293.0,
-            content_height: 282.0,
+            hierarchy_width: 268.0,
+            inspector_width: 304.0,
+            content_height: 248.0,
             show_hierarchy: true,
             show_inspector: true,
             show_content: true,
-            show_animation: false,
+            content_collapsed: false,
+            content_floating: false,
+            show_settings: false,
+            show_game_settings: false,
+            game_path_input: String::new(),
             sun_enabled: true,
             sun_illuminance: 10_000.0,
+            ambient_edited: false,
             default_spawn_scale: 1.0,
             bottom_tab: BottomTab::Project,
-            right_top_tab: RightTopTab::SceneTree,
-            right_bottom_tab: RightBottomTab::Components,
+            inspector_tab: InspectorTab::Entity,
             scene_filter: String::new(),
             project_dir: PathBuf::new(),
             project_root: PathBuf::new(),
+            pending_scene: None,
+            load_status: "idle",
+            disk_conflict: false,
+            unsaved_edits: false,
             scene_modified: None,
             history_epoch: 0,
             scanned_assets: Vec::new(),
             console_logs: vec!["[VORBE] Choose or create a project to begin".into()],
             console_command: String::new(),
+            console_filter: String::new(),
             egui_wants_keyboard: false,
             spawn_counter: 0,
         };
@@ -219,10 +280,62 @@ impl Default for ViewerState {
 }
 
 impl ViewerState {
+    pub fn workspace(&self) -> Workspace {
+        self.workspace_override.unwrap_or(match self.kind {
+            ContentKind::Image2d => Workspace::TwoD,
+            _ => Workspace::ThreeD,
+        })
+    }
+
+    pub fn set_workspace(&mut self, workspace: Workspace) {
+        self.workspace_override = Some(workspace);
+        self.drag = ViewportDrag::None;
+        self.drag_origins.clear();
+        self.gizmo_axis = None;
+    }
+
+    pub fn select(&mut self, entity: Option<Entity>) {
+        self.selected = entity;
+        self.additional_selection.clear();
+    }
+
+    pub fn selected_entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.selected
+            .into_iter()
+            .chain(self.additional_selection.iter().copied())
+    }
+
+    pub fn toggle_selection(&mut self, entity: Entity) {
+        if self.selected == Some(entity) {
+            self.selected = self.additional_selection.pop();
+        } else if let Some(index) = self
+            .additional_selection
+            .iter()
+            .position(|&other| other == entity)
+        {
+            self.additional_selection.remove(index);
+        } else if let Some(active) = self.selected.replace(entity) {
+            self.additional_selection.push(active);
+        }
+    }
+
+    pub fn remember_scene(&mut self, path: &Path) {
+        if !self.scene_tabs.iter().any(|tab| tab == path) {
+            if self.scene_tabs.len() == 16 {
+                self.scene_tabs.remove(0);
+            }
+            self.scene_tabs.push(path.to_path_buf());
+        }
+    }
+
     pub fn log(&mut self, message: impl Into<String>) {
         let msg = message.into();
         self.status = msg.clone();
-        self.console_logs.push(format!("[VORBE] {msg}"));
+        self.push_console(format!("[VORBE] {msg}"));
+    }
+
+    pub fn push_console(&mut self, line: String) {
+        self.console_logs.push(line);
         if self.console_logs.len() > 200 {
             let drain_count = self.console_logs.len() - 200;
             self.console_logs.drain(0..drain_count);
@@ -407,11 +520,12 @@ pub fn report_scene_load_errors(
 }
 
 pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_entities: &[Entity]) {
+    state.workspace_override = None;
     let mut despawned = HashSet::new();
-    if let Some(root) = state.root.take() {
-        if despawned.insert(root) {
-            commands.entity(root).try_despawn();
-        }
+    if let Some(root) = state.root.take()
+        && despawned.insert(root)
+    {
+        commands.entity(root).try_despawn();
     }
     for &entity in editor_entities {
         if despawned.insert(entity) {
@@ -419,13 +533,20 @@ pub fn clear_scene(state: &mut ViewerState, commands: &mut Commands, editor_enti
         }
     }
     state.source_path = None;
+    state.pending_scene = None;
+    state.load_status = "idle";
+    state.disk_conflict = false;
+    state.unsaved_edits = false;
+    state.ambient_edited = false;
+    commands.insert_resource(crate::default_ambient_light());
     state.scene_path = None;
     state.history_epoch = state.history_epoch.wrapping_add(1);
     state.display_name.clear();
     state.kind = ContentKind::Empty;
-    state.selected = None;
+    state.select(None);
     state.playing = false;
     state.drag = ViewportDrag::None;
+    state.drag_origins.clear();
     state.camera = CameraRig::default();
     state.log("Scene cleared");
 }
@@ -437,6 +558,7 @@ pub fn load_asset(
     asset_server: &AssetServer,
     editor_entities: &[Entity],
 ) {
+    state.workspace_override = None;
     let Some(kind) = classify_asset_path(&path) else {
         state.log("Unsupported format. Choose GLTF, GLB, PNG or JPG.");
         return;
@@ -457,7 +579,10 @@ pub fn load_asset(
         .to_string();
     state.source_path = Some(path.clone());
     state.display_name = file_name.clone();
-    if let Some(parent) = path.parent().filter(|parent| parent.starts_with(&state.project_root)) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| parent.starts_with(&state.project_root))
+    {
         state.project_dir = parent.to_path_buf();
         state.refresh_project_assets();
     }
@@ -480,7 +605,7 @@ pub fn load_asset(
                 .id();
             state.kind = ContentKind::Model3d;
             state.root = Some(root);
-            state.selected = Some(root);
+            state.select(Some(root));
             state.log(format!("Loaded 3D scene: {}", path.display()));
         }
         ContentKind::Image2d => {
@@ -498,29 +623,33 @@ pub fn load_asset(
                 ))
                 .id();
             state.kind = ContentKind::Image2d;
+            state.frame_image = true;
             state.root = Some(root);
-            state.selected = Some(root);
+            state.select(Some(root));
             state.log(format!("Loaded 2D image: {}", path.display()));
         }
         ContentKind::Empty => {}
     }
 }
 
-/// Mesh and material for a primitive. They live only in memory, so a saved scene stores
-/// just the `PrimitiveKind` and [`restore_primitive_visuals`] rebuilds them on load.
 fn primitive_visual(
     kind: PrimitiveKind,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<(Mesh3d, MeshMaterial3d<StandardMaterial>)> {
     let (mesh, color): (Mesh, _) = match kind {
-        PrimitiveKind::Cube => (Cuboid::new(1.0, 1.0, 1.0).into(), Color::srgb(0.45, 0.58, 0.92)),
+        PrimitiveKind::Cube => (
+            Cuboid::new(1.0, 1.0, 1.0).into(),
+            Color::srgb(0.45, 0.58, 0.92),
+        ),
         PrimitiveKind::Sphere => (Sphere::new(0.5).into(), Color::srgb(0.64, 0.44, 0.92)),
         PrimitiveKind::Plane => (
             Plane3d::default().mesh().size(4.0, 4.0).into(),
             Color::srgb(0.24, 0.27, 0.36),
         ),
-        PrimitiveKind::PointLight | PrimitiveKind::Empty => return None,
+        PrimitiveKind::DirectionalLight | PrimitiveKind::PointLight | PrimitiveKind::Empty => {
+            return None;
+        }
     };
     Some((
         Mesh3d(meshes.add(mesh)),
@@ -531,18 +660,34 @@ fn primitive_visual(
     ))
 }
 
-/// Rebuilds primitive meshes for entities that came from a scene file.
+type AddedPrimitives<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static PrimitiveKind,
+        Option<&'static Mesh3d>,
+        Option<&'static PrimitiveMaterial>,
+    ),
+    Added<PrimitiveKind>,
+>;
+
 pub fn restore_primitive_visuals(
     mut commands: Commands,
-    added: Query<(Entity, &PrimitiveKind, Option<&Mesh3d>), Added<PrimitiveKind>>,
+    added: AddedPrimitives,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (entity, kind, mesh) in &added {
+    for (entity, kind, mesh, appearance) in &added {
         if mesh.is_some_and(|mesh| meshes.contains(&mesh.0)) {
             continue;
         }
         if let Some(visual) = primitive_visual(*kind, &mut meshes, &mut materials) {
+            if let Some(appearance) = appearance
+                && let Some(mut material) = materials.get_mut(&visual.1.0)
+            {
+                appearance.apply(&mut material);
+            }
             commands.entity(entity).insert(visual);
         }
     }
@@ -558,6 +703,7 @@ pub fn spawn_primitive(
     state.spawn_counter += 1;
     let idx = state.spawn_counter;
     if state.kind != ContentKind::Model3d {
+        state.workspace_override = None;
         state.kind = ContentKind::Model3d;
         if state.display_name.is_empty() {
             state.display_name = "Untitled scene".into();
@@ -568,6 +714,19 @@ pub fn spawn_primitive(
 
     let name = Name::new(format!("{kind:?}_{idx}"));
     let entity = match kind {
+        PrimitiveKind::DirectionalLight => commands
+            .spawn((
+                DirectionalLight {
+                    illuminance: 10_000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.6, -0.87, 0.0)),
+                Visibility::default(),
+                name,
+                EditorEntity,
+            ))
+            .id(),
         PrimitiveKind::PointLight => commands
             .spawn((
                 PointLight {
@@ -604,7 +763,7 @@ pub fn spawn_primitive(
     };
 
     commands.entity(entity).insert(kind);
-    state.selected = Some(entity);
+    state.select(Some(entity));
     state.log(format!("Spawned {kind:?} (#{idx})"));
     entity
 }
@@ -638,33 +797,30 @@ pub fn focus_selected(state: &mut ViewerState, global_transforms: &Query<&Global
         state.log("Reset 2D view");
         return;
     }
-    if let Some(entity) = state.selected {
-        if let Ok(gt) = global_transforms.get(entity) {
-            state.camera.focus_on(gt.translation(), 2.0);
-            state.log("Focused camera on selected entity");
-            return;
-        }
+    if let Some(entity) = state.selected
+        && let Ok(gt) = global_transforms.get(entity)
+    {
+        state.camera.focus_on(gt.translation(), 2.0);
+        state.log("Focused camera on selected entity");
+        return;
     }
     state.camera.focus_on(Vec3::ZERO, 3.0);
     state.log("Focused camera on origin");
 }
 
+type CameraViews<'w, 's, Active, Other> =
+    Query<'w, 's, (&'static mut Transform, &'static mut Camera), (With<Active>, Without<Other>)>;
+
 pub fn update_editor_cameras(
     time: Res<Time>,
     mut state: ResMut<ViewerState>,
-    mut cameras_3d: Query<
-        (&mut Transform, &mut Camera),
-        (With<EditorCamera3d>, Without<EditorCamera2d>),
-    >,
-    mut cameras_2d: Query<
-        (&mut Transform, &mut Camera),
-        (With<EditorCamera2d>, Without<EditorCamera3d>),
-    >,
+    mut cameras_3d: CameraViews<EditorCamera3d, EditorCamera2d>,
+    mut cameras_2d: CameraViews<EditorCamera2d, EditorCamera3d>,
 ) {
     if state.playing && state.kind == ContentKind::Model3d {
         state.camera.tick_turntable(time.delta_secs());
     }
-    let is_2d = state.kind == ContentKind::Image2d;
+    let is_2d = state.workspace() == Workspace::TwoD;
     for (mut transform, mut camera) in &mut cameras_3d {
         camera.is_active = !is_2d;
         transform.translation = state.camera.eye_position();
@@ -689,7 +845,7 @@ pub fn viewport_keyboard_controls(
         return;
     }
     let dt = time.delta_secs();
-    if state.kind == ContentKind::Image2d {
+    if state.workspace() == Workspace::TwoD {
         let mut dir = Vec2::ZERO;
         if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
             dir.y += 1.0;
@@ -705,7 +861,7 @@ pub fn viewport_keyboard_controls(
         }
         state.camera.move_2d(dir, dt);
         if keys.just_pressed(KeyCode::KeyF) {
-            state.camera.reset_2d();
+            state.frame_image = true;
         }
         return;
     }
@@ -745,10 +901,11 @@ pub fn viewport_keyboard_controls(
 
 pub fn draw_viewport_gizmos(
     mut gizmos: Gizmos,
+    mut transforms: Gizmos<TransformGizmos>,
     state: Res<ViewerState>,
     global_transforms: Query<&GlobalTransform>,
 ) {
-    if state.kind == ContentKind::Image2d {
+    if state.workspace() == Workspace::TwoD {
         return;
     }
     if state.show_grid {
@@ -779,18 +936,22 @@ pub fn draw_viewport_gizmos(
         gizmos.line(Vec3::ZERO, Vec3::Y * 8.0, Color::srgb(0.28, 0.88, 0.36));
         gizmos.line(Vec3::ZERO, Vec3::Z * 8.0, Color::srgb(0.22, 0.50, 1.0));
     }
-    if state.show_gizmos {
-        if let Some(entity) = state.selected {
-            if let Ok(gt) = global_transforms.get(entity) {
-                let origin = gt.translation();
-                draw_tool_gizmo(
-                    &mut gizmos,
-                    state.tool,
-                    origin,
-                    gizmo_length(state.camera.distance),
-                    state.gizmo_axis,
-                );
-            }
+    if state.show_gizmos
+        && let Some(entity) = state.selected
+        && let Ok(gt) = global_transforms.get(entity)
+    {
+        let origin = gt.translation();
+        let length = gizmo_length(state.camera.distance);
+        if state.tool == EditorTool::Select {
+            draw_tool_gizmo(&mut gizmos, state.tool, origin, length, state.gizmo_axis);
+        } else {
+            draw_tool_gizmo(
+                &mut transforms,
+                state.tool,
+                origin,
+                length,
+                state.gizmo_axis,
+            );
         }
     }
 }
@@ -799,7 +960,6 @@ pub fn gizmo_length(camera_distance: f32) -> f32 {
     (camera_distance * 0.14).clamp(0.4, 6.0)
 }
 
-/// Rotation ring plane for each axis: the ring around X lies in the YZ plane, and so on.
 fn ring_plane(axis: AxisLock) -> (Vec3, Vec3) {
     match axis {
         AxisLock::X => (Vec3::Y, Vec3::Z),
@@ -818,8 +978,6 @@ fn ring_points(center: Vec3, u: Vec3, v: Vec3, radius: f32) -> impl Iterator<Ite
     })
 }
 
-/// Finds the transform handle under `cursor`. `project` maps world points to the same
-/// screen space as `cursor`; `radius` is the pick tolerance in that space.
 pub fn gizmo_axis_at(
     tool: EditorTool,
     origin: Vec3,
@@ -862,8 +1020,8 @@ fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     point.distance(a + ab * t)
 }
 
-fn draw_tool_gizmo(
-    gizmos: &mut Gizmos,
+fn draw_tool_gizmo<Config: GizmoConfigGroup>(
+    gizmos: &mut Gizmos<Config>,
     tool: EditorTool,
     origin: Vec3,
     len: f32,
@@ -918,7 +1076,11 @@ fn draw_tool_gizmo(
             }
         }
         EditorTool::Rotate => {
-            for (axis, color) in [(AxisLock::X, red), (AxisLock::Y, green), (AxisLock::Z, blue)] {
+            for (axis, color) in [
+                (AxisLock::X, red),
+                (AxisLock::Y, green),
+                (AxisLock::Z, blue),
+            ] {
                 let (u, v) = ring_plane(axis);
                 gizmos.linestrip(ring_points(origin, u, v, len * 0.85), color);
             }
@@ -939,9 +1101,63 @@ fn draw_tool_gizmo(
     }
 }
 
+pub fn snap_transform(tool: EditorTool, original: &Transform, next: &mut Transform) {
+    let snap = |delta: Vec3, step: f32| (delta / step).round() * step;
+    match tool {
+        EditorTool::Select => {}
+        EditorTool::Move => {
+            next.translation =
+                original.translation + snap(next.translation - original.translation, 0.5);
+        }
+        EditorTool::Rotate => {
+            let rotation = next.rotation * original.rotation.inverse();
+            let (axis, angle) = rotation.to_axis_angle();
+            let step = 15.0_f32.to_radians();
+            next.rotation = (Quat::from_axis_angle(axis, (angle / step).round() * step)
+                * original.rotation)
+                .normalize();
+        }
+        EditorTool::Scale => {
+            next.scale = (original.scale + snap(next.scale - original.scale, 0.1))
+                .clamp(Vec3::splat(0.01), Vec3::splat(1000.0));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gizmo_snap_keeps_the_starting_offset_and_locks_untouched_axes() {
+        let origin = Transform::from_xyz(0.2, 1.1, -0.3);
+        let mut next = origin;
+        next.translation.x += 0.73;
+        snap_transform(EditorTool::Move, &origin, &mut next);
+        assert!(
+            next.translation
+                .abs_diff_eq(Vec3::new(0.7, 1.1, -0.3), 1e-5)
+        );
+    }
+
+    #[test]
+    fn ctrl_toggle_promotes_an_active_entity_and_resets_on_regular_selection() {
+        let mut world = World::new();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let mut state = ViewerState::default();
+        state.select(Some(first));
+        state.toggle_selection(second);
+        assert_eq!(
+            state.selected_entities().collect::<Vec<_>>(),
+            [second, first]
+        );
+        state.toggle_selection(second);
+        assert_eq!(state.selected, Some(first));
+        state.toggle_selection(second);
+        state.select(Some(first));
+        assert_eq!(state.selected_entities().collect::<Vec<_>>(), [first]);
+    }
 
     #[test]
     fn classify_asset_path_handles_supported_and_unknown_extensions() {
@@ -1010,15 +1226,22 @@ mod tests {
 
     #[test]
     fn gizmo_hit_test_picks_the_handle_under_the_cursor() {
-        // Flat projection: x right, y up, 100 px per unit; depth ignored.
         let project = |p: Vec3| Some(Vec2::new(p.x, -p.y) * 100.0);
         let hit = |tool, cursor| gizmo_axis_at(tool, Vec3::ZERO, 1.0, cursor, 8.0, project);
-        assert_eq!(hit(EditorTool::Move, Vec2::new(60.0, 3.0)), Some(AxisLock::X));
-        assert_eq!(hit(EditorTool::Move, Vec2::new(2.0, -70.0)), Some(AxisLock::Y));
+        assert_eq!(
+            hit(EditorTool::Move, Vec2::new(60.0, 3.0)),
+            Some(AxisLock::X)
+        );
+        assert_eq!(
+            hit(EditorTool::Move, Vec2::new(2.0, -70.0)),
+            Some(AxisLock::Y)
+        );
         assert_eq!(hit(EditorTool::Move, Vec2::new(50.0, -50.0)), None);
         assert_eq!(hit(EditorTool::Select, Vec2::new(60.0, 0.0)), None);
-        // The Z ring (XY plane) is a circle of radius 85 px here.
-        assert_eq!(hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)), Some(AxisLock::Z));
+        assert_eq!(
+            hit(EditorTool::Rotate, Vec2::new(60.0, -60.0)),
+            Some(AxisLock::Z)
+        );
     }
 
     #[test]

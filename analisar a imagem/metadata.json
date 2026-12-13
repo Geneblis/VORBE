@@ -1,0 +1,6 @@
+{
+  "name": "VORBE Engine",
+  "description": "Visualizador e editor de cenas para Bevy Engine em Rust inspirado no Godot, com integração MCP multi-agente, memória contextual de projeto e padronização estrutural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

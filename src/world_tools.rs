@@ -158,9 +158,6 @@ pub fn inspect_world(world: &mut World, fit_camera: bool) -> Option<Bounds> {
         state.camera.target = bounds.center();
         let distance = (extent * 1.65).clamp(1.5, crate::camera::MAX_DISTANCE);
         state.camera.distance = distance;
-        if let Some(mut view) = world.get_resource_mut::<crate::preview::ViewSettings>() {
-            view.far = view.far.max((distance + extent).min(5_000.0));
-        }
     }
     result
 }
