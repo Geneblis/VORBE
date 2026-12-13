@@ -1,6 +1,8 @@
 # VORBE
 
-Versão de desenvolvimento **0.3.0** para Bevy 0.20.1.
+**VORBE 1.0.0** para Bevy 0.20.1.
+
+[English README](README.en.md) · [Documentação em inglês](.docs/index.en.md)
 
 **Seu projeto Bevy em uma janela.** Um visualizador em Rust para explorar projetos Bevy, testar a cena e trabalhar com um agente conectado por MCP.
 
@@ -40,7 +42,7 @@ Ao iniciar, escolha **Criar projeto…** ou **Abrir projeto…**. A pasta `asset
 2. Clone o repositório e entre na pasta.
 
    ```sh
-   git clone --branch dev https://github.com/Geneblis/VORBE.git
+   git clone --branch v1.0.0 https://github.com/Geneblis/VORBE.git
    cd VORBE
    ```
 
