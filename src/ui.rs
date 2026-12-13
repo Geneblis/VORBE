@@ -2527,11 +2527,17 @@ fn draw_central_viewport(
 }
 
 fn frame_image(rect: Rect, state: &mut ViewerState, world: &EditorWorld, queries: &EditorQueries) {
-    let Some((sprite, transform)) = state
-        .selected
-        .or(state.root)
-        .and_then(|entity| queries.sprites.get(entity).ok())
-    else {
+    let sprite = [state.selected, state.root]
+        .into_iter()
+        .flatten()
+        .find_map(|entity| queries.sprites.get(entity).ok());
+    let Some((sprite, transform)) = sprite else {
+        if state.source_path.as_ref().is_some_and(|path| {
+            crate::scene::classify_asset_path(path) == Some(ContentKind::Image2d)
+        }) && state.root.is_some()
+        {
+            return; // Spawns from the current egui pass become visible on the next update.
+        }
         state.camera.reset_2d();
         state.frame_image = false;
         return;
@@ -3149,6 +3155,7 @@ fn draw_animation_dock(ui: &mut egui::Ui, preview: &mut crate::preview::Animatio
         && let Some(pointer) = scrub.interact_pointer_pos()
     {
         let fraction = ((pointer.x - ruler.left()) / ruler.width()).clamp(0.0, 1.0);
+        preview.playing = false;
         preview.seek = Some(duration * fraction);
     }
     ui.add(egui::Slider::new(&mut preview.speed, 0.05..=3.0).text("Speed"));
